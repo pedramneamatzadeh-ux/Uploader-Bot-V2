@@ -18,7 +18,7 @@ from ..services.delivery import (
 )
 from ..services.group_panel import deliver_group_panel
 from ..services.panels import close_panels_for
-from ..services.yuna_panel import open_panel as open_yuna_panel
+from ..services.yuna_panel import open_fresh_panel as open_yuna_panel
 from ..utils import (
     build_download_link,
     fmt_tehran,

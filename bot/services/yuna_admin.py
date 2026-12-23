@@ -34,6 +34,7 @@ from ..database.yuna import (
 )
 from ..decorators import admin_only
 from ..keyboards import ib
+from .yuna_panel import panel_link_url
 from ..utils import (
     build_group_link,
     fmt_tehran,
@@ -170,7 +171,10 @@ def hub_keyboard(
                 ib(req_label, callback_data="yadmin:reqs:pending:0", style="primary"),
                 ib(sup_label, callback_data="yadmin:sups:open:0", style="success"),
             ],
-            [ib("🏠 بازگشت به منوی اصلی", callback_data="yadmin:back_main")],
+            [
+                ib("📋 کپی لینک پنل", callback_data="yadmin:copy_link", style="primary"),
+                ib("🏠 بازگشت به منوی اصلی", callback_data="yadmin:back_main"),
+            ],
         ]
     )
 
@@ -183,6 +187,14 @@ async def _render_hub(
     open_count = db.count_anime_requests(REQUEST_PENDING)
     open_tickets = db.count_support_tickets(SUPPORT_OPEN)
     text = "🌿 <b>بخش یونا</b>\n\nگزینه‌ای را انتخاب کنید:"
+    # لینک مستقیم پنل فقط در پنل ادمین است (برای کاربر عادی دکمه ندارد)؛
+    # در بلوک کد می‌آید تا با یک لمس کپی شود.
+    link_url = await panel_link_url(context)
+    if link_url:
+        text += (
+            "\n\n🔗 لینک مستقیم پنل یونا (روش بزن تا کپی بشه):\n"
+            f"<code>{html.escape(link_url)}</code>"
+        )
     await _render(
         context, chat_id, text, hub_keyboard(open_count, open_tickets), message_id
     )
@@ -879,6 +891,23 @@ async def handle_yuna_admin_callback(
                 pass
         await go_to_main_menu(context, chat_id)
         return ConversationHandler.END
+
+    if data == "yadmin:copy_link":
+        # لینک را در یک پیام جدا و فقط-کد می‌فرستیم تا با یک لمس کپی شود
+        link_url = await panel_link_url(context)
+        if link_url:
+            try:
+                await context.bot.send_message(
+                    chat_id,
+                    f"<code>{html.escape(link_url)}</code>",
+                    parse_mode="HTML",
+                )
+            except TelegramError:
+                logger.debug("ارسال لینک پنل برای کپی ممکن نشد", exc_info=True)
+            await _answer(query, "🔗 لینک رو فرستادم؛ روش بزن تا کپی بشه")
+        else:
+            await _answer(query, "لینک ساخته نشد 🌿", alert=True)
+        return YUNA_ADMIN_PANEL
 
     # --- پشتیبانی (فاز ب۴) ---
     if data.startswith("yadmin:sups:"):

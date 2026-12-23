@@ -14,7 +14,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
@@ -37,42 +37,48 @@ REQ_PENDING_TTL = 300
 SUP_PENDING_TTL = 300  # فاز ب۴: عمر پرامپت پیام پشتیبانی
 PANEL_START_ARG = "yuna"  # لینک مستقیم پنل: ?start=yuna
 
-# بخش «💡 بدونید خوبه»: راهنمای انتخاب کیفیت و انکود (متن مالک با لحن یونا)
-GUIDE_TEXT = (
+# بخش «💡 بدونید خوبه»: راهنمای انتخاب کیفیت و انکود (متن مالک با صدای یونا؛
+# آغاز صفحه چرخان است، بدنه متن آموزشی ثابت ولی اول‌شخص و به لحن یوناست)
+GUIDE_BODY = (
     "🎞 راهنمای انتخاب کیفیت و انکود\n\n"
-    "اگه کنار کیفیت فایل عبارت AV1 یا x265 نوشته شده، بدونید که این "
-    "نسخه‌ها با یه روش فشرده‌سازی بهینه‌تر انکود شدن و معمولاً در "
-    "مقایسه با نسخه‌های معمولی، با حفظ کیفیت تصویر حجم کمتری دارن 🐾\n\n"
-    "بنابراین اگه همیشه به‌خاطر حجم فایل سراغ کیفیت 480p می‌رید، "
-    "پیشنهاد می‌کنم این بار کیفیت‌های بالاتر با انکود AV1 یا x265 رو "
-    "هم امتحان کنید؛ ممکنه با حجم مناسب، تصویر به‌مراتب بهتری بگیرید 🌿"
+    "یه راز کوچیک از کارگاهم: اگه کنار کیفیت فایل عبارت AV1 یا x265 "
+    "دیدی، یعنی اون نسخه با یه روش فشرده‌سازی بهینه‌تر انکود شده؛ "
+    "معمولاً با حجم کمتر، همون کیفیت تصویر نسخه‌های معمولی رو می‌ده 🐾\n\n"
+    "پس اگه همیشه به‌خاطر حجم فایل می‌رفتی سراغ 480p، یه بار "
+    "کیفیت‌های بالاتر با انکود AV1 یا x265 رو هم امتحان کن؛ ممکنه با "
+    "حجم مناسب، تصویر به‌مراتب بهتری بگیری. شیرو هم تأیید می‌کنه، "
+    "البته بعد از چرت نیم‌روزیش 😼"
 )
 
 # فاز ب۴: سؤالات پرتکرار صفحه‌ی پشتیبانی (خودیاری قبل از تیکت — طراحی ۴.۴)
 SUPPORT_FAQ = (
     (
         "چرا باید عضو کانال بشم؟",
-        "عضویت در کانال‌های الزامی قبل از دریافت فایل بررسی می‌شه؛ "
-        "برای اینکه ربات فقط برای اعضای کانال کار کنه و پست‌های تازه "
-        "رو از دست ندی. اگه عضو شدی ولی باز ارور می‌ده، مطمئن شو با "
-        "همون اکانتی وارد شدی که عضو کانال‌هاست.",
+        "هوم، سؤال خوبیه 🌿 عضویت توی کانال‌های الزامی شرط گرفتن "
+        "فایله؛ این‌طوری ربات فقط مال اعضای کاناله و پست‌های تازه هم "
+        "از دستت درنمی‌ره. اگه عضو شدی و باز ارور داد، چک کن با همون "
+        "اکانتی وارد شدی که عضو کانال‌هاست؛ شیرو رو این چیزا حساسه 🐾",
     ),
     (
         "چرا فایل‌ها خودکار حذف می‌شن؟",
-        "فایل‌ها بعد از مدت تنظیم‌شده از چت ربات پاک می‌شن تا حافظه‌ی "
-        "ربات پر نشه؛ اصل فایل همیشه توی پست کاناله. هر وقت خواستی "
-        "دوباره از همون لینک پست کانال بگیرش.",
+        "دلیلش ساده‌ست: فایل بعد از مدت تنظیم‌شده از چت ربات پاک "
+        "می‌شه تا حافظه‌ی ربات زود پر نشه. نگران نباش، اصل فایل همیشه "
+        "توی پست کاناله؛ هر وقت خواستی برگرد همون پست و دوباره "
+        "بگیرش 📚",
     ),
     (
         "فایلم خرابه یا دانلود نمی‌شه، چیکار کنم؟",
-        "زیر هر فایل دکمه‌ی گزارش خرابی هست؛ از همونجا گزارش بده تا "
-        "دقیقاً همون فایل بررسی بشه. پشتیبانی اینجا برای سؤال‌ها و "
-        "موضوعات کلیه 🌿",
+        "اوه، این یکی رو باید از زیر همون فایل گزارش کنی 🌿 اونجا "
+        "دکمه‌ی گزارش خرابی هست و تیم دقیقاً همون فایل رو بررسی "
+        "می‌کنه؛ اینجا برای سؤال‌های کلیه. اگه گزارش دادی و خبری "
+        "نشد، همینجا بهم بگو.",
     ),
     (
         "درخواست انیمه چطور بدم؟",
-        "از دکمه‌ی «📥 درخواست انیمه» توی همین پنل ثبتش کن؛ نتیجه‌ش "
-        "رو هم از «🗂️ درخواست‌های من» همینجا می‌بینی.",
+        "از دکمه‌ی «📥 درخواست انیمه» توی همین پنل ثبتش کن 📥 من "
+        "یادداشتش می‌کنم می‌دم دست تیم؛ نتیجه‌ش رو هم از «🗂️ "
+        "درخواست‌های من» همینجا می‌بینی. قول فوری نمی‌دم، ولی حتماً "
+        "بررسی می‌شه 🌿",
     ),
 )
 
@@ -168,27 +174,19 @@ async def panel_link_url(
     return f"https://t.me/{username}?start={PANEL_START_ARG}"
 
 
-def home_keyboard(
-    proactive_enabled: bool, panel_url: Optional[str] = None
-) -> InlineKeyboardMarkup:
+def home_keyboard(proactive_enabled: bool) -> InlineKeyboardMarkup:
     """چیدمان دوتایی: دکمه‌های مرتبط کنار هم.
 
     ردیف‌ها: کتابخانه‌ی من (تاریخچه+علاقه‌مندی‌ها)، گرفتن انیمه
-    (درخواست+غافلگیری)، ارتباط با یونا/تیم (پشتیبانی سبز کنار کلید
-    پیام گاه‌به‌گاه)، و «بدونید خوبه» کنار لینک مستقیم پنل.
+    (درخواست+غافلگیری)، «بدونید خوبه»، و در انتها — همیشه پایین،
+    بالای دکمه‌ی بستن — پشتیبانی سبز کنار کلید پیام گاه‌به‌گاه یونا
+    (درخواست مالک: این دو ردیف با اضافه‌شدن دکمه‌ی تازه بالا نمی‌آیند).
+
+    لینک مستقیم پنل دکمه‌ی کاربر نیست؛ در پنل ادمین است تا مالک کپی‌اش کند.
     """
     pro_label = (
         "🔔 پیام یونا: روشن" if proactive_enabled else "🔕 پیام یونا: خاموش"
     )
-    extra_row = [
-        ib("💡 بدونید خوبه", callback_data="yuna:tips", style="primary"),
-    ]
-    if panel_url:
-        extra_row.append(
-            InlineKeyboardButton(
-                "🔗 لینک مستقیم یونا", url=panel_url, style="primary"
-            )
-        )
     return InlineKeyboardMarkup(
         [
             [
@@ -199,11 +197,11 @@ def home_keyboard(
                 ib("📥 درخواست انیمه", callback_data="yuna:req", style="primary"),
                 ib("🎲 یه انیمه انتخاب کن", callback_data="yuna:surprise", style="primary"),
             ],
+            [ib("💡 بدونید خوبه", callback_data="yuna:tips", style="primary")],
             [
                 ib("🛟 پشتیبانی", callback_data="yuna:sup", style="success"),  # سبز
                 ib(pro_label, callback_data="yuna:pro"),
             ],
-            extra_row,
             [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
         ]
     )
@@ -317,7 +315,8 @@ def surprise_keyboard(sent: bool = False) -> InlineKeyboardMarkup:
 # ---------------------------------------------------------------------------
 def home_text(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> str:
     line = pick_text("panel_welcome", context) or "🌿 سلام!"
-    text = f"{line}\n\nیه گزینه انتخاب کن:"
+    choose = pick_text("home_choose", context) or "یه گزینه انتخاب کن:"
+    text = f"{line}\n\n{choose}"
     try:
         totals = db.get_user_download_totals(user_id)
     except Exception:  # noqa: BLE001 — آمار نباید خانه‌ی پنل را بشکند
@@ -337,9 +336,10 @@ def history_text(
     page: int,
     total_pages: int,
     totals: Dict[str, Any],
+    context: Optional[ContextTypes.DEFAULT_TYPE] = None,
 ) -> str:
     lines = [
-        "🕘 تاریخچه دانلود تو",
+        pick_text("history_title", context) or "🕘 تاریخچه دانلود تو",
         f"📥 {totals.get('total', 0)} فایل • 🎬 {totals.get('groups', 0)} فصل",
         "",
     ]
@@ -349,7 +349,8 @@ def history_text(
         lines.append(f"🕐 {fmt_tehran(row.get('last_at'))}")
     if total_pages > 1:
         lines.append(f"\nصفحه {page + 1}/{total_pages}")
-    lines.append("\n⭐ = افزودن به علاقه‌مندی‌ها")
+    hint = pick_text("history_hint", context) or "⭐ = افزودن به علاقه‌مندی‌ها"
+    lines.append(f"\n{hint}")
     return _fit("\n".join(lines))
 
 
@@ -357,8 +358,10 @@ def favorites_text(
     rows: List[Dict[str, Any]],
     page: int,
     total_pages: int,
+    context: Optional[ContextTypes.DEFAULT_TYPE] = None,
 ) -> str:
-    lines = ["⭐ انیمه‌های موردعلاقه‌ات", ""]
+    title = pick_text("favorites_title", context) or "⭐ انیمه‌های موردعلاقه‌ات"
+    lines = [title, ""]
     for row in rows:
         lines.append(f"🎬 {_title(row)}")
         if row.get("created_at"):
@@ -454,7 +457,8 @@ def my_requests_text(
         "done": "✅ آماده شد",
         "rejected": "❌ این بار نشد",
     }
-    lines = ["🗂️ درخواست‌های من", ""]
+    title = pick_text("my_requests_title", context) or "🗂️ درخواست‌های من"
+    lines = [title, ""]
     for row in rows:
         status = str(row.get("status") or "pending")
         lines.append(f"{labels.get(status, status)} • 🎬 «{row.get('anime_name') or ''}»")
@@ -493,12 +497,25 @@ def support_faq_keyboard() -> InlineKeyboardMarkup:
 
 def support_text(context: ContextTypes.DEFAULT_TYPE) -> str:
     intro = pick_text("support_open", context) or "🛟 پشتیبانی"
-    return _fit(f"{intro}\n\nسؤال‌های پرتکرار:")
+    faq_title = pick_text("support_faq_title", context) or "سؤال‌های پرتکرار:"
+    return _fit(f"{intro}\n\n{faq_title}")
 
 
-def support_faq_text(idx: int) -> str:
+def support_faq_text(
+    idx: int, context: Optional[ContextTypes.DEFAULT_TYPE] = None
+) -> str:
     question, answer = SUPPORT_FAQ[idx]
-    return _fit(f"❓ {question}\n\n💡 {answer}")
+    lead = pick_text("support_faq_open", context)
+    prefix = f"{lead}\n\n" if lead else ""
+    return _fit(f"{prefix}❓ {question}\n\n💡 {answer}")
+
+
+def tips_text(context: ContextTypes.DEFAULT_TYPE) -> str:
+    """صفحه‌ی «بدونید خوبه»: آغاز چرخان یونا + بدنه‌ی راهنما به صدای یونا."""
+    lead = pick_text("guide_open", context)
+    if lead:
+        return _fit(f"{lead}\n\n{GUIDE_BODY}")
+    return _fit(GUIDE_BODY)
 
 
 # ---------------------------------------------------------------------------
@@ -578,9 +595,56 @@ async def open_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         proactive = db.get_yuna_proactive(user.id)
     except Exception:  # noqa: BLE001
         proactive = True
-    await _show(
-        update, context, text, home_keyboard(proactive, await panel_link_url(context))
-    )
+    await _show(update, context, text, home_keyboard(proactive))
+
+
+async def _close_panel_message(
+    context: ContextTypes.DEFAULT_TYPE,
+    msg_ref: Any,
+    is_photo: bool,
+) -> None:
+    """بستن واقعی یک پیام پنل قبلی (دکمه‌ها حذف و متن بسته‌شدن می‌آید)."""
+    try:
+        chat_id, message_id = msg_ref
+    except (TypeError, ValueError):
+        return
+    text = pick_text("panel_closed", context) or "🌿 پنل بسته شد."
+    try:
+        if is_photo:
+            await context.bot.edit_message_caption(
+                chat_id=chat_id, message_id=message_id,
+                caption=_fit(text), reply_markup=None,
+            )
+        else:
+            await context.bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id,
+                text=_fit(text, 4096), reply_markup=None,
+            )
+    except TelegramError as err:
+        # پیام قدیمی/حذف‌شده: بازشدن پنل تازه نباید جلویش گرفته شود
+        logger.info("بستن پنل قبلی یونا ممکن نشد: %s", err)
+
+
+async def open_fresh_panel(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """بازشدن تازه‌ی پنل (تریگر اسم یا لینک مستقیم): پنل قبلی بسته می‌شود.
+
+    فقط یک پنل یونا در هر لحظه زنده است؛ هر بار که کاربر اسم یونا را
+    می‌نویسد یا روی لینک مستقیم می‌زند، پنل قبلی بسته و پنل تازه‌ای
+    با عکس/خوشامد چرخان ساخته می‌شود.
+    """
+    old_state = _state(context)
+    old_ref = old_state.get("msg")
+    old_is_photo = bool(old_state.get("is_photo"))
+    try:
+        context.user_data.pop(PANEL_KEY, None)
+        context.user_data.pop("group_panel", None)
+    except Exception:  # noqa: BLE001
+        pass
+    if old_ref:
+        await _close_panel_message(context, old_ref, old_is_photo)
+    await open_panel(update, context)
 
 
 async def yuna_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -590,13 +654,7 @@ async def yuna_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
     if not _is_yuna_trigger(message.text or ""):
         return
-    # بازشدن تازه: وضعیت قبلی پنل پاک می‌شود تا عکس/خوشامد تازه بیاید
-    try:
-        context.user_data.pop(PANEL_KEY, None)
-        context.user_data.pop("group_panel", None)
-    except Exception:  # noqa: BLE001
-        pass
-    await open_panel(update, context)
+    await open_fresh_panel(update, context)
 
 
 def _item(state: Dict[str, Any], key: str, raw_idx: str) -> Optional[Dict[str, Any]]:
@@ -669,7 +727,7 @@ async def _render_history(
     await _show(
         update,
         context,
-        history_text(rows, page, total_pages, totals),
+        history_text(rows, page, total_pages, totals, context),
         history_keyboard(items, page, total_pages),
     )
 
@@ -706,7 +764,7 @@ async def _render_favorites(
     await _show(
         update,
         context,
-        favorites_text(rows, page, total_pages),
+        favorites_text(rows, page, total_pages, context),
         favorites_keyboard(rows, page, total_pages),
     )
 
@@ -1125,7 +1183,7 @@ async def handle_yuna_callback(
     # --- بدونید خوبه: راهنمای انتخاب کیفیت و انکود ---
     if data == "yuna:tips":
         await query.answer()
-        await _show(update, context, _fit(GUIDE_TEXT), back_keyboard())
+        await _show(update, context, tips_text(context), back_keyboard())
         return
 
     # --- غافلگیری: فقط پیشنهاد (ارسال با دکمه‌ی «بفرستش» است) ---
@@ -1266,7 +1324,7 @@ async def handle_yuna_callback(
             return
         await query.answer()
         await _show(
-            update, context, support_faq_text(faq_idx), support_faq_keyboard()
+            update, context, support_faq_text(faq_idx, context), support_faq_keyboard()
         )
         return
 
