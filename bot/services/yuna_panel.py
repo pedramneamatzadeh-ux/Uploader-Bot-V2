@@ -299,7 +299,7 @@ def surprise_keyboard(sent: bool = False) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
-                ib("📤 بفرستش", callback_data="yuna:surprise_send", style="success"),
+                ib("📤 بفرستش", callback_data="yuna:surprise_send", style="primary"),  # آبی
                 ib("🎲 یکی دیگه", callback_data="yuna:surprise", style="primary"),
             ],
             [

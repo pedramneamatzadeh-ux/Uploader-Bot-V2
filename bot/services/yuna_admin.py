@@ -165,16 +165,16 @@ def hub_keyboard(
     sup_label = (
         f"🛟 پشتیبانی ⏳{open_tickets}" if open_tickets else "🛟 پشتیبانی"
     )
+    # چیدمان هاب (درخواست مالک): ردیف اول کپی لینک پنل، ردیف دوم
+    # پشتیبانی + درخواست انیمه (هر دو آبی)، آخر بازگشت به منوی اصلی.
     return InlineKeyboardMarkup(
         [
+            [ib("📋 کپی لینک پنل", callback_data="yadmin:copy_link", style="primary")],
             [
+                ib(sup_label, callback_data="yadmin:sups:open:0", style="primary"),
                 ib(req_label, callback_data="yadmin:reqs:pending:0", style="primary"),
-                ib(sup_label, callback_data="yadmin:sups:open:0", style="success"),
             ],
-            [
-                ib("📋 کپی لینک پنل", callback_data="yadmin:copy_link", style="primary"),
-                ib("🏠 بازگشت به منوی اصلی", callback_data="yadmin:back_main"),
-            ],
+            [ib("🏠 بازگشت به منوی اصلی", callback_data="yadmin:back_main")],
         ]
     )
 
