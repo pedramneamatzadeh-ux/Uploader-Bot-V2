@@ -286,7 +286,100 @@ class YunaMixin:
         return dict(row) if row else None
 
     # ------------------------------------------------------------------
-    # پیام‌های گاه‌به‌گاه یونا:_opt-in/out هر کاربر
+    # غافلگیری: انتخاب یک انیمه + پیشنهاد فصل اول + آثار دیگرش
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _surprise_sort_key(row: Dict[str, Any]) -> tuple:
+        """همان ترتیب آرشیو (groups._group_sort_key) روی ردیف group_links.
+
+        سریالی‌ها اول (فصل عددی صعودی، بعد غیرعددی، بعد بدون فصل)،
+        سینمایی‌ها آخر (شماره فیلم صعودی). پس عنصر اول = فصل اول.
+        """
+        cinema = 1 if (row.get("anime_type") or "") == "سینمایی" else 0
+
+        season = str(row.get("season_num") or "")
+        if season.isdigit():
+            season_key = (0, int(season), "")
+        elif season:
+            season_key = (1, 0, season)
+        else:
+            season_key = (2, 0, "")
+
+        part = str(row.get("part_num") or "")
+        if part.isdigit():
+            part_key = (0, int(part), "")
+        elif part:
+            part_key = (1, 0, part)
+        else:
+            part_key = (2, 0, "")
+
+        return (cinema, season_key, part_key)
+
+    def get_random_anime_suggestion(
+        self,
+        exclude_name: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """یک انیمه‌ی تصادفی از آرشیو + گروه «اول» آن و بقیه‌ی آثارش.
+
+        خروجی: {"group": گروه پیشنهادی (فصل اول)، "others": [بقیه‌ی گروه‌ها]}
+        یا None اگر انیمه‌ی فعالی نباشد. انیمه‌ای که exclude_name باشد
+        (آخرین پیشنهاد) انتخاب نمی‌شود مگر تنها انیمه‌ی آرشیو باشد.
+        """
+        active_exists = """
+              AND EXISTS (
+                    SELECT 1
+                    FROM uploads u
+                    WHERE u.anime_name = gl.anime_name
+                      AND COALESCE(u.season_num, '') = gl.season_num
+                      AND COALESCE(u.part_num, '') = gl.part_num
+                      AND COALESCE(u.anime_type, '') = gl.anime_type
+                      AND COALESCE(u.status, 'active') = 'active'
+              )
+        """
+        with self.connect() as connection:
+            def _pick_name(exclude: Optional[str]) -> Optional[str]:
+                sql = f"""
+                    SELECT gl.anime_name
+                    FROM group_links gl
+                    WHERE COALESCE(gl.status, 'active') = 'active'
+                      {active_exists}
+                """
+                params: List[Any] = []
+                if exclude:
+                    sql += " AND gl.anime_name != ?"
+                    params.append(exclude)
+                sql += " GROUP BY gl.anime_name ORDER BY RANDOM() LIMIT 1"
+                row = connection.execute(sql, params).fetchone()
+                return row[0] if row else None
+
+            name = _pick_name(exclude_name) or _pick_name(None)
+            if not name:
+                return None
+
+            rows = connection.execute(
+                f"""
+                SELECT
+                    gl.share_code,
+                    gl.anime_name,
+                    gl.season_num,
+                    gl.part_num,
+                    gl.anime_type
+                FROM group_links gl
+                WHERE gl.anime_name = ?
+                  AND COALESCE(gl.status, 'active') = 'active'
+                    {active_exists}
+                """,
+                (name,),
+            ).fetchall()
+
+        groups = [dict(row) for row in rows]
+        if not groups:
+            return None
+        groups.sort(key=self._surprise_sort_key)
+        return {"group": groups[0], "others": groups[1:]}
+
+    # ------------------------------------------------------------------
+    # پیام‌های گاه‌به‌گاه یونا: opt-in/out هر کاربر
     # ------------------------------------------------------------------
     def get_yuna_proactive(self, user_id: int) -> bool:
         """روشن بودن پیام‌های گاه‌به‌گاه برای کاربر (پیش‌فرض: روشن)."""

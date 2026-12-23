@@ -80,15 +80,16 @@ def _title(row: Dict[str, Any]) -> str:
     """عنوان یکدست فصل (همان قواعد پنل فصل)."""
     anime_name = row.get("anime_name") or ""
     anime_type = row.get("anime_type") or ""
-    is_cinema = anime_type == "سینمایی"
     display = db.get_display_for(
         anime_name,
         row.get("season_num") or "",
         row.get("part_num") or "",
     ) or anime_name
+    # برخلاف پنل فصل، در پنل یونا شماره‌ی سینمایی هم می‌آید («سینمایی شماره ۱»)
+    # تا چند فیلمِ یک انیمه در لیست آثار دیگر با هم اشتباه نشوند.
     return format_anime_title(
         display,
-        None if is_cinema else (row.get("season_num") or ""),
+        row.get("season_num") or "",
         row.get("part_num") or "",
         anime_type,
         None,
@@ -106,19 +107,24 @@ def _short_title(row: Dict[str, Any], limit: int = 32) -> str:
 # کیبوردها (سازنده‌های خالص — بدون تماس با تلگرام)
 # ---------------------------------------------------------------------------
 def home_keyboard(proactive_enabled: bool) -> InlineKeyboardMarkup:
+    """چیدمان دوتایی: دکمه‌های مرتبط کنار هم (درخواست+پشتیبانی = تماس با تیم)."""
     pro_label = (
-        "🔔 پیام‌های گاه‌به‌گاه یونا: روشن"
-        if proactive_enabled
-        else "🔕 پیام‌های گاه‌به‌گاه یونا: خاموش"
+        "🔔 پیام یونا: روشن" if proactive_enabled else "🔕 پیام یونا: خاموش"
     )
     return InlineKeyboardMarkup(
         [
-            [ib("🕘 تاریخچه دانلود من", callback_data="yuna:hist:0", style="primary")],
-            [ib("⭐ انیمه‌های موردعلاقه‌ام", callback_data="yuna:favs:0", style="primary")],
-            [ib("🎲 یونا، یه انیمه انتخاب کن", callback_data="yuna:surprise", style="primary")],
-            [ib("📥 درخواست انیمه", callback_data="yuna:req", style="primary")],
-            [ib("🛟 پشتیبانی", callback_data="yuna:sup", style="primary")],
-            [ib(pro_label, callback_data="yuna:pro")],
+            [
+                ib("🕘 تاریخچه من", callback_data="yuna:hist:0", style="primary"),
+                ib("⭐ علاقه‌مندی‌ها", callback_data="yuna:favs:0", style="primary"),
+            ],
+            [
+                ib("📥 درخواست انیمه", callback_data="yuna:req", style="primary"),
+                ib("🛟 پشتیبانی", callback_data="yuna:sup", style="primary"),
+            ],
+            [
+                ib("🎲 یه انیمه انتخاب کن", callback_data="yuna:surprise", style="primary"),
+                ib(pro_label, callback_data="yuna:pro"),
+            ],
             [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
         ]
     )
@@ -126,8 +132,10 @@ def home_keyboard(proactive_enabled: bool) -> InlineKeyboardMarkup:
 
 def _back_rows() -> List[List[Any]]:
     return [
-        [ib("🌿 پنل یونا", callback_data="yuna:home")],
-        [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
+        [
+            ib("🌿 پنل یونا", callback_data="yuna:home"),
+            ib("❌ بستن پنل", callback_data="yuna:close", style="danger"),
+        ]
     ]
 
 
@@ -163,6 +171,7 @@ def history_keyboard(
                 ib(
                     "⭐" if is_fav else "☆",
                     callback_data=f"yuna:hist_fav:{idx}",
+                    style="primary",  # آبی (درخواست مالک) — نه سبز پیش‌فرض
                 ),
             ]
         )
@@ -196,8 +205,10 @@ def favorites_keyboard(
 def surprise_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
-            [ib("🎲 یکی دیگه انتخاب کن", callback_data="yuna:surprise", style="primary")],
-            [ib("🌿 پنل یونا", callback_data="yuna:home")],
+            [
+                ib("🎲 یکی دیگه", callback_data="yuna:surprise", style="primary"),
+                ib("🌿 پنل یونا", callback_data="yuna:home"),
+            ],
             [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
         ]
     )
@@ -255,6 +266,30 @@ def favorites_text(
             lines.append(f"⭐ از {fmt_tehran(row.get('created_at'))}")
     if total_pages > 1:
         lines.append(f"\nصفحه {page + 1}/{total_pages}")
+    return _fit("\n".join(lines))
+
+
+def surprise_text(
+    group: Dict[str, Any],
+    others: List[Dict[str, Any]],
+    context: ContextTypes.DEFAULT_TYPE,
+) -> str:
+    """متن غافلگیری: پیشنهاد فصل اول + آثار دیگر همان انیمه (متنی)."""
+    lines = [
+        pick_text("surprise_pick", context) or "🎲",
+        "",
+        f"🎬 {_title(group)}",
+    ]
+    if others:
+        lines.append("")
+        lines.append(pick_text("surprise_others_title", context) or "📚 آثار دیگه‌ش:")
+        shown = others[:8]
+        lines += [f"• {_title(row)}" for row in shown]
+        if len(others) > len(shown):
+            lines.append(f"… و {len(others) - len(shown)} اثر دیگه هم هست")
+    else:
+        lines.append("")
+        lines.append(pick_text("surprise_only", context))
     return _fit("\n".join(lines))
 
 
@@ -600,11 +635,13 @@ async def handle_yuna_callback(
         )
         return
 
-    # --- غافلگیری ---
+    # --- غافلگیری: یک انیمه‌ی تصادفی، همیشه با پیشنهاد فصل اولش ---
     if data == "yuna:surprise":
         await query.answer()
-        group = db.get_random_active_group(state.get("last_surprise_code"))
-        if not group:
+        suggestion = db.get_random_anime_suggestion(
+            state.get("last_surprise_name")
+        )
+        if not suggestion:
             await _show(
                 update,
                 context,
@@ -612,11 +649,17 @@ async def handle_yuna_callback(
                 back_keyboard(),
             )
             return
+        group = suggestion["group"]
         state = _state(context)
+        state["last_surprise_name"] = group.get("anime_name")
         state["last_surprise_code"] = group.get("share_code")
         _set_state(context, state)
-        text = f"{pick_text('surprise_pick', context)}\n\n🎬 {_title(group)}"
-        await _show(update, context, _fit(text), surprise_keyboard())
+        await _show(
+            update,
+            context,
+            surprise_text(group, suggestion["others"], context),
+            surprise_keyboard(),
+        )
         await deliver_group_panel(update, context, group.get("share_code") or "")
         return
 
