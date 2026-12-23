@@ -18,6 +18,7 @@ from ..services.delivery import (
 )
 from ..services.group_panel import deliver_group_panel
 from ..services.panels import close_panels_for
+from ..services.yuna_panel import open_panel as open_yuna_panel
 from ..utils import (
     build_download_link,
     fmt_tehran,
@@ -50,6 +51,11 @@ async def start(
 
     if context.args:
         session_id = context.args[0].strip()
+
+        # لینک مستقیم پنل یونا (?start=yuna): ورود به ربات = بازشدن پنل
+        if session_id.lower() == "yuna":
+            await open_yuna_panel(update, context)
+            return
 
         # R26: لینک فصل/پارت (کد با پیشوند s_) ⇒ پنل کیفیت‌ها/قسمت‌ها
         if session_id.startswith("s_"):

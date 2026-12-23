@@ -19,6 +19,11 @@ REQUEST_PENDING = "pending"
 REQUEST_DONE = "done"
 REQUEST_REJECTED = "rejected"
 
+# وضعیت‌های تیکت پشتیبانی (فاز ب۴): open=باز، answered=پاسخ داده شد، closed=بسته
+SUPPORT_OPEN = "open"
+SUPPORT_ANSWERED = "answered"
+SUPPORT_CLOSED = "closed"
+
 
 class YunaMixin:
 
@@ -415,6 +420,135 @@ class YunaMixin:
         with self.connect() as connection:
             cursor = connection.execute(
                 "DELETE FROM anime_requests WHERE id = ?", (request_id,)
+            )
+        return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # پشتیبانی 🛟 (فاز ب۴): تیکت سبک کاربر + پاسخ ادمین
+    # ------------------------------------------------------------------
+    def create_support_ticket(
+        self,
+        user_id: int,
+        username: Optional[str],
+        text: str,
+    ) -> tuple:
+        """ثبت تیکت؛ خروجی ("created"|"open_exists"|"invalid", row|None).
+
+        هر کاربر فقط یک تیکتِ باز می‌تواند داشته باشد؛ بعد از پاسخ
+        ادمین، پیام بعدی تیکت تازه‌ای می‌شود (مدل طراحی ۴.۴).
+        """
+        clean = str(text or "").strip()[:1000]
+        if not clean:
+            return "invalid", None
+        with self.connect() as connection:
+            existing = connection.execute(
+                """
+                SELECT * FROM support_tickets
+                WHERE user_id = ? AND status = ?
+                ORDER BY id DESC LIMIT 1
+                """,
+                (user_id, SUPPORT_OPEN),
+            ).fetchone()
+            if existing:
+                return "open_exists", dict(existing)
+            cursor = connection.execute(
+                """
+                INSERT INTO support_tickets (user_id, username, text, status)
+                VALUES (?, ?, ?, ?)
+                """,
+                (user_id, username, clean, SUPPORT_OPEN),
+            )
+            row = connection.execute(
+                "SELECT * FROM support_tickets WHERE id = ?",
+                (cursor.lastrowid,),
+            ).fetchone()
+        return "created", dict(row) if row else None
+
+    def get_support_ticket(self, ticket_id: int) -> Optional[Dict[str, Any]]:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM support_tickets WHERE id = ?", (ticket_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def _support_status_sql(status: Optional[str]) -> tuple:
+        if status in (SUPPORT_OPEN, SUPPORT_ANSWERED, SUPPORT_CLOSED):
+            return " AND status = ?", [status]
+        return "", []
+
+    def list_support_tickets(
+        self,
+        status: Optional[str] = None,
+        limit: int = 5,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """فهرست ادمین؛ فیلتر «open» از قدیمی‌ترین (صف رسیدگی) شروع می‌شود."""
+        status_sql, params = self._support_status_sql(status)
+        order = (
+            "ORDER BY (status = ?) DESC, id DESC" if not status_sql
+            else "ORDER BY id ASC" if status == SUPPORT_OPEN
+            else "ORDER BY id DESC"
+        )
+        order_params = [SUPPORT_OPEN] if not status_sql else []
+        with self.connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT * FROM support_tickets
+                WHERE 1 = 1 {status_sql}
+                {order}
+                LIMIT ? OFFSET ?
+                """,
+                (*params, *order_params, limit, offset) if not status_sql
+                else (*params, limit, offset),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_support_tickets(self, status: Optional[str] = None) -> int:
+        status_sql, params = self._support_status_sql(status)
+        with self.connect() as connection:
+            return connection.execute(
+                f"SELECT COUNT(*) FROM support_tickets WHERE 1 = 1 {status_sql}",
+                params,
+            ).fetchone()[0]
+
+    def answer_support_ticket(
+        self,
+        ticket_id: int,
+        reply_text: str,
+        admin_id: Optional[int] = None,
+        admin_name: Optional[str] = None,
+    ) -> bool:
+        """ثبت پاسخ فقط روی تیکتِ باز؛ نام ادمین همراه پاسخ ذخیره می‌شود."""
+        clean = str(reply_text or "").strip()[:2000]
+        if not clean:
+            return False
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE support_tickets
+                SET status = ?,
+                    reply_text = ?,
+                    replied_by = ?,
+                    replied_by_name = ?,
+                    replied_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status = ?
+                """,
+                (SUPPORT_ANSWERED, clean, admin_id, admin_name,
+                 ticket_id, SUPPORT_OPEN),
+            )
+        return cursor.rowcount > 0
+
+    def close_support_ticket(self, ticket_id: int) -> bool:
+        """بستن تیکت از حالت باز/پاسخ‌داده‌شده (اطلاعات پاسخ حفظ می‌شود)."""
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE support_tickets
+                SET status = ?
+                WHERE id = ? AND status IN (?, ?)
+                """,
+                (SUPPORT_CLOSED, ticket_id, SUPPORT_OPEN, SUPPORT_ANSWERED),
             )
         return cursor.rowcount > 0
 

@@ -142,9 +142,11 @@ async def panel_gate(
     # اشتباهی به پرامپت قدیمی نرسد. کلیدها با yuna_panel/yuna_admin مشترک‌اند.
     try:
         context.user_data.pop("yuna_admin_pending", None)
+        context.user_data.pop("yuna_admin_sup_pending", None)
         panel_state = context.user_data.get("yuna_panel")
         if isinstance(panel_state, dict):
             panel_state.pop("req_pending", None)
+            panel_state.pop("sup_pending", None)
     except (AttributeError, TypeError):
         pass
 
