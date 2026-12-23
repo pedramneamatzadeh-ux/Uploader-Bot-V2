@@ -8,7 +8,13 @@ from telegram import (
 )
 
 from .config import config
-from .constants import ALL_QUALITIES, OTHER_SEASONS, QUALITY_ROWS, SETTINGS_BUTTON
+from .constants import (
+    ALL_QUALITIES,
+    OTHER_SEASONS,
+    QUALITY_ROWS,
+    SETTINGS_BUTTON,
+    format_quality,  # R52
+)
 
 # ---------------------------------------------------------------------------
 # رنگ دکمه‌ها (Bot API 9.4 — style: primary/success/danger)
@@ -238,6 +244,20 @@ def settings_panel_keyboard() -> InlineKeyboardMarkup:
                     # R34: چند کانال عکس خلاصه (رنگ سبز — درخواست کاربر)
                     "🖼️ کانال‌های عکس خلاصه",
                     callback_data="st:sumphoto",
+                    style="success",
+                ),
+                # R46/R47: کپشن فایل‌های آپلود — کنار کانال‌های عکس خلاصه
+                ib(
+                    "🧾 کپشن فایل‌ها",
+                    callback_data="st:caption",
+                    style="success",
+                ),
+            ],
+            [
+                # R45/R47: مدیریت API فقط‌خواندنی (POPMeta-Bot) — سبز
+                ib(
+                    "🔌 API",
+                    callback_data="st:api",
                     style="success",
                 ),
             ],
@@ -636,11 +656,17 @@ def season_other_keyboard() -> InlineKeyboardMarkup:
     مثل خود سؤال فصل، تایپ دستی هم مجاز است (state همان SEASON_NUM
     می‌ماند و receive_season_num متن را می‌گیرد).
     """
-    rows = [
-        [
-            ib(s, callback_data=f"sn_other:{s}", style="primary")
-            for s in OTHER_SEASONS
-        ],
+    # R53: چهار گزینه (OVA/ONA/Special/Spin-off) — دو دکمه در هر ردیف
+    rows = []
+    _items = list(OTHER_SEASONS)
+    for _i in range(0, len(_items), 2):
+        rows.append(
+            [
+                ib(s, callback_data=f"sn_other:{s}", style="primary")
+                for s in _items[_i:_i + 2]
+            ]
+        )
+    rows += [
         # R23: از «سایر» هم می‌توان به انتخاب عددی فصل برگشت
         [
             ib(
@@ -668,7 +694,8 @@ def quality_multiselect_keyboard(
         for quality in row:
             buttons.append(
                 ib(
-                    ("✅ " if quality in selected else "") + quality,
+                    # R52: نمایش بریس («720p [x265]»)
+                    ("✅ " if quality in selected else "") + format_quality(quality),
                     callback_data=f"mqs:{idx}",
                     style="primary",
                 )
@@ -715,7 +742,7 @@ def quality_keyboard(
     keyboard = [
         [
             ib(
-                quality,
+                format_quality(quality),  # R52: نمایش بریس؛ callback خام
                 callback_data=f"{prefix}{quality}",
                 style="primary",
             )
@@ -760,7 +787,7 @@ def build_quality_edit_keyboard(
     keyboard = [
         [
             ib(
-                quality,
+                format_quality(quality),  # R52: نمایش بریس؛ callback خام
                 callback_data=(
                     f"set_quality:{quality}:{session_id}"
                 ),
@@ -788,7 +815,7 @@ def build_add_quality_keyboard(
     keyboard = [
         [
             ib(
-                quality,
+                format_quality(quality),  # R52: نمایش بریس؛ callback خام
                 callback_data=f"aq_{quality}",
                 style="primary",
             )

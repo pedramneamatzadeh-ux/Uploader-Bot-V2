@@ -6,10 +6,14 @@ from telegram import InlineKeyboardMarkup, Update
 from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import ContextTypes
 
+from ..config import config
 from ..constants import Msg
 from ..database import db
 from ..keyboards import ib
 from ..utils import (
+    format_quality,  # R52
+    is_other_season_name, season_part_text, part_word_for,  # R53
+    display_other_season,  # R55
     deletion_notice_text,
     get_default_channel_chat_id,
     parse_id_list,
@@ -40,24 +44,32 @@ def build_final_text(upload_data: dict, sent_count: int) -> str:
         )
         return (
             "✅ ارسال کامل شد!\n"
-            f"📥 {sent_count} فایل با کیفیت {upload_data['quality']} ارسال شد.\n"
+            f"📥 {sent_count} فایل با کیفیت {format_quality(upload_data['quality'])} ارسال شد.\n"  # R52
             "🏷️ نوع: سینمایی\n"
             f"{bluray_line}"
             f"🎬 {upload_data['anime_name']}"
             f"{movie_num_line}"
         )
 
+    # R53: فرعی‌ها (OVA/ONA/Special/Spin-off) شماره دارند نه پارت
+    part_word = part_word_for(upload_data.get("season_num"))
     part_line = (
-        f"📦 پارت: {upload_data['part_num']}\n"
+        f"{'🔢 شماره' if part_word == 'شماره' else '📦 پارت'}: {upload_data['part_num']}\n"
         if upload_data.get("part_num")
         else ""
     )
+    # R55: برای فرعی‌ها «🎞️ فرعی: OVA» (به‌جای «فصل») + نمایش استاندارد
+    season_raw = upload_data.get("season_num") or ""
+    if is_other_season_name(season_raw):
+        season_line = f"🎞️ فرعی: {display_other_season(season_raw)}\n"
+    else:
+        season_line = f"🎞️ فصل: {season_raw or 'نامشخص'}\n"
     return (
         "✅ ارسال کامل شد!\n"
-        f"📥 {sent_count} فایل با کیفیت {upload_data['quality']} ارسال شد.\n"
+        f"📥 {sent_count} فایل با کیفیت {format_quality(upload_data['quality'])} ارسال شد.\n"  # R52
         f"{bluray_line}"
         f"🎬 {upload_data['anime_name']}\n"
-        f"🎞️ فصل: {upload_data.get('season_num') or 'نامشخص'}\n"
+        f"{season_line}"
         f"{part_line}"
         f"📺 قسمت: {upload_data['episode_range']}"
     )
@@ -98,6 +110,34 @@ def keep_report_button(
         context.chat_data.setdefault("report_del_tasks", {})[
             message_id
         ] = keep_task
+
+
+async def copy_upload_message(bot, chat_id: int, from_chat_id: int,
+                              msg_id: int, upload_data: dict = None):
+    """R46/R55: کپی پیامِ فایل با سیاست کپشنِ تنظیم‌شده در «🧾 کپشن فایل‌ها».
+
+    R55: حالت از پنل تنظیمات می‌آید (services/captions.py):
+    🚫 بدون کپشن (پیش‌فرض R46) | 🗄 کپشن کانال | 📌 ثابت | 🎲 رندوم.
+    کپشن سفارشی در لحظهٔ ارسال رندر می‌شود (متغیرها + شمارندهٔ استفاده).
+    اگر تلگرام پارامتر کپشن را نپذیرفت، همان کپی معمولی انجام می‌شود تا
+    ارسال فایل هرگز نشکند.
+    """
+    from .captions import caption_kwargs_for  # import تنبل — بدون حلقه
+
+    kwargs = {"chat_id": chat_id, "from_chat_id": from_chat_id,
+              "message_id": msg_id}
+    extra = caption_kwargs_for(upload_data)
+    if not extra:
+        # حالت «کپشن کانال» — کپی معمولی، کپشن دست‌نخورده
+        return await bot.copy_message(**kwargs)
+
+    try:
+        return await bot.copy_message(**extra, **kwargs)
+    except BadRequest as err:
+        logger.warning(
+            "اعمال کپشن برای پیام %s ممکن نشد (%s) — کپی معمولی", msg_id, err
+        )
+        return await bot.copy_message(**kwargs)
 
 
 async def deliver_files_for_session(
@@ -179,10 +219,9 @@ async def deliver_files_for_session(
         # P10: در صورت RetryAfter صبر کن و یک‌بار تلاش مجدد
         for attempt in (1, 2):
             try:
-                copied = await context.bot.copy_message(
-                    chat_id=chat.id,
-                    from_chat_id=from_chat_id,
-                    message_id=msg_id,
+                copied = await copy_upload_message(
+                    context.bot, chat.id, from_chat_id, msg_id,
+                    upload_data=upload_data,  # R55: متغیرهای کپشن
                 )
                 sent_count += 1
                 sent_message_ids.append(copied.message_id)
@@ -334,6 +373,17 @@ async def deliver_post_for_session(
     if sent_count:
         # B4: ثبت آمار تحویل پست
         db.record_post_delivery(post_id, user.id)
+        # R55: ثبت بازدید پست برای آمار («کاربر X پست Y را دید») —
+        # هرگز فلو را نمی‌شکند.
+        try:
+            db.record_view_event(
+                user.id,
+                "post",
+                post_id=post_id,
+                post_name=post.get("post_name") or "",
+            )
+        except Exception:  # noqa: BLE001 — آمار نباید تحویل را بشکند
+            logger.warning("ثبت بازدید پست ناموفق بود", exc_info=True)
         final_msg = await message.reply_text(
             f"✅ پست «{post['post_name']}» ارسال شد.\n"
             f"📨 تعداد پیام‌ها: {sent_count}"
@@ -494,6 +544,18 @@ async def deliver_summary_for_session(
         sent_message_ids.append(text_msg.message_id)
 
     if sent_message_ids:
+        # R55: ثبت بازدید موفق خلاصه داستان برای آمار («کاربر X خلاصهٔ
+        # انیمهٔ Y فصل Z را دید») — هرگز فلو را نمی‌شکند.
+        try:
+            db.record_view_event(
+                user.id,
+                "summary",
+                anime_name=anime_name,
+                season_num=season_num,
+                part_num=summary.get("part_num") or "",
+            )
+        except Exception:  # noqa: BLE001 — آمار نباید تحویل را بشکند
+            logger.warning("ثبت بازدید خلاصه ناموفق بود", exc_info=True)
         # R28: خلاصه داستان تایمر مستقل خودش را دارد (جدا از پست‌ها)
         info_msg = await message.reply_text(deletion_notice_text("summary"))
         sent_message_ids.append(info_msg.message_id)

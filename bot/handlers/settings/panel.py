@@ -1,16 +1,20 @@
 """باز کردن پنل + dispatcher چهار بخش."""
 
+import asyncio
 import logging
 import re
+import threading
 from typing import Optional
 
-from telegram import Update
+from telegram import InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes, ConversationHandler
 
 from ...config import config
 from ...constants import (
     SETTINGS_ADMIN,
+    SETTINGS_API_URL,
+    SETTINGS_CAPTION_TEXT,
     SETTINGS_SUMMARY_PHOTO_CHAT,
     SETTINGS_CHANNEL,
     SETTINGS_DB_CHAT,
@@ -22,6 +26,7 @@ from ...constants import (
 from ...database import db
 from ...decorators import owner_only
 from ...keyboards import (
+    ib,
     main_menu_for,
     settings_admins_keyboard,
     settings_channels_keyboard,
@@ -37,6 +42,11 @@ from ...utils import go_to_main_menu, normalize_digits, register_panel_message
 
 from .common import (
     DURATION_KINDS,
+    _msg as _m,
+    _msgs_equal,
+    _api_text,
+    _api_token_rows,
+    _api_tokens,
     _MAX_DURATION_SECONDS,
     _admin_names,
     _admins_text,
@@ -96,6 +106,283 @@ async def settings_callback(
             logger.debug(
                 "answerCallbackQuery ناموفق بود", exc_info=True
             )
+
+
+# ============================================================================
+# R45 — دکمه‌های بخش «🔌 API» (مدیریت توکن فقط‌خواندنی)
+# ============================================================================
+API_MAX_TOKENS = 5
+
+
+# ============================================================================
+# R46 — بخش «🧾 کپشن فایل‌ها» (ارسال فایل‌های آپلود بدون کپشن)
+# ============================================================================
+def _caption_enabled() -> bool:
+    return bool(getattr(config, "SEND_WITHOUT_CAPTION", True))
+
+
+def _caption_short(text: str, limit: int = 30) -> str:
+    clean = str(text or "").replace("\n", " ").strip()
+    return clean if len(clean) <= limit else clean[:limit] + "…"
+
+
+def _caption_text() -> str:
+    """R55: صفحهٔ «🧾 کپشن فایل‌ها» — حالت + فهرست متن‌های ذخیره‌شده."""
+    from ...services.captions import caption_mode_label
+
+    captions = db.get_file_captions()
+    selected_ids = set(getattr(config, "CAPTION_SELECTED_IDS", None) or [])
+    fixed_id = int(getattr(config, "CAPTION_FIXED_ID", 0) or 0)
+    lines = [
+        _m("CAPTION_TITLE"),
+        "─" * 26,
+        _m("CAPTION_STATUS_FMT").format(mode=caption_mode_label()),
+        "",
+    ]
+    if captions:
+        lines.append(_m("CAPTION_LIST_TITLE").format(count=len(captions)))
+        for idx, cap in enumerate(captions, 1):
+            marks = ""
+            if cap["id"] == fixed_id:
+                marks += " 📌"
+            if cap["id"] in selected_ids:
+                marks += " ✅"
+            lines.append(
+                f"{idx}. {_caption_short(cap['text'])}{marks}"
+                f" — 📥 {cap.get('uses', 0)}"
+            )
+    else:
+        lines.append(_m("CAPTION_LIST_EMPTY"))
+    lines += ["─" * 26, _m("CAPTION_VARS_NOTE"), _m("CAPTION_NOTE")]
+    return "\n".join(lines)
+
+
+# R55: حداکثر متنی که در کیبورد می‌آید (فهرست متن همه را نشان می‌دهد)
+CAPTION_KB_MAX = 10
+
+
+def _caption_keyboard() -> InlineKeyboardMarkup:
+    """R55: کیبورد «🧾 کپشن فایل‌ها» — حالت‌ها + متن‌ها + پیش‌نمایش."""
+    from ...services.captions import (
+        MODE_CHANNEL,
+        MODE_FIXED,
+        MODE_NONE,
+        MODE_RANDOM_ALL,
+        MODE_RANDOM_SELECTED,
+        effective_caption_mode,
+    )
+
+    mode = effective_caption_mode()
+    captions = db.get_file_captions()
+    selected_ids = set(getattr(config, "CAPTION_SELECTED_IDS", None) or [])
+    fixed_id = int(getattr(config, "CAPTION_FIXED_ID", 0) or 0)
+
+    def mode_btn(label: str, value: str):
+        active = mode == value
+        return ib(
+            ("✅ " if active else "") + label,
+            callback_data=f"st:cap_mode:{value}",
+            style="success" if active else "primary",
+        )
+
+    rows = [
+        [
+            mode_btn(_m("CAPTION_MODE_NONE"), MODE_NONE),
+            mode_btn(_m("CAPTION_MODE_CHANNEL"), MODE_CHANNEL),
+        ],
+        [
+            mode_btn(_m("CAPTION_MODE_FIXED"), MODE_FIXED),
+            mode_btn(_m("CAPTION_MODE_RANDOM_SELECTED"), MODE_RANDOM_SELECTED),
+        ],
+        [mode_btn(_m("CAPTION_MODE_RANDOM_ALL"), MODE_RANDOM_ALL)],
+        [
+            ib(
+                "➕ افزودن متن کپشن",
+                callback_data="st:cap_add",
+                style="success",
+            )
+        ],
+    ]
+
+    for idx, cap in enumerate(captions[:CAPTION_KB_MAX], 1):
+        cid = cap["id"]
+        rows.append(
+            [
+                ib(
+                    f"{idx}. {_caption_short(cap['text'], 18)}",
+                    callback_data=f"st:cap_show:{cid}",
+                    style="primary",
+                )
+            ]
+        )
+        is_fixed = cid == fixed_id
+        is_selected = cid in selected_ids
+        rows.append(
+            [
+                ib(
+                    "✅ انتخاب" if is_selected else "⬜ انتخاب",
+                    callback_data=f"st:cap_sel:{cid}",
+                    style="success" if is_selected else "primary",
+                ),
+                ib(
+                    "ثابت ✅" if is_fixed else "📌 ثابت",
+                    callback_data=f"st:cap_fix:{cid}",
+                    style="success" if is_fixed else "primary",
+                ),
+                ib(
+                    "🗑 حذف",
+                    callback_data=f"st:cap_del:{cid}",
+                    style="danger",
+                ),
+            ]
+        )
+
+    rows.append(
+        [ib("👁 پیش‌نمایش کپشن فعال", callback_data="st:cap_preview", style="primary")]
+    )
+    rows.append([ib("🔙 بازگشت", callback_data="st:panel")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _api_keyboard() -> InlineKeyboardMarkup:
+    """کیبورد صفحهٔ API: ساخت/لغو توکن، آدرس، تست، بازگشت."""
+    rows = []
+    tokens = _api_token_rows()
+    if len(tokens) < API_MAX_TOKENS:
+        rows.append(
+            [
+                ib(
+                    "➕ ساخت توکن",
+                    callback_data="st:api_new",
+                    style="success",
+                )
+            ]
+        )
+    for token in tokens:
+        label = token.get("label") or "بدون نام"
+        rows.append(
+            [
+                ib(
+                    f"🗑 لغو {label} · {token['id'][-6:]}",
+                    callback_data=f"st:api_rev:{token['id']}",
+                    style="primary",
+                )
+            ]
+        )
+    rows.append(
+        [
+            ib("🌐 تنظیم آدرس", callback_data="st:api_url"),
+            ib("📡 تست اتصال", callback_data="st:api_test", style="primary"),
+        ]
+    )
+    if tokens:
+        rows.append(
+            [
+                ib(
+                    "♻️ لغو همهٔ توکن‌ها",
+                    callback_data="st:api_reset",
+                    style="danger",
+                )
+            ]
+        )
+    rows.append([ib("🔙 بازگشت", callback_data="st:panel")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _api_token_message(raw: str) -> tuple:
+    """R45: پیام حاوی توکن خام + دکمهٔ حذف همان پیام (ضد لو رفتن)."""
+    text = (
+        f"{_m('API_TOKEN_CREATED')}\n\n"
+        f"`{raw}`\n\n"
+        f"{_m('API_SECRET_WARNING')}"
+    )
+    markup = InlineKeyboardMarkup(
+        [[ib("🧹 حذف این پیام", callback_data="st:api_wipe", style="danger")]]
+    )
+    return text, markup
+
+
+async def _start_api_server() -> tuple:
+    """R45/R53: اجرای سرور API در همان پروسه — idempotent و با نگهبان.
+
+    R53: دیگر با هر «تست» سرور جدید ساخته نمی‌شود؛ `runner.ensure_running`
+    اگر /healthz پاسخ می‌دهد دست نمی‌زند، اگر نه سرور را بالا می‌آورد.
+    خروجی: (موفق؟، پیام خطا، وضعیت کامل dict)
+    """
+    import asyncio
+
+    def _boot():
+        from ...api import runner
+
+        result = runner.ensure_running(
+            config.api_host, config.api_port, config.api_database_path
+        )
+        runner.start_watchdog()
+        return result
+
+    try:
+        result = await asyncio.get_running_loop().run_in_executor(None, _boot)
+    except ModuleNotFoundError:
+        return False, "پکیج bot.api در نصب موجود نیست (زیپ ناقص/قدیمی)", {}
+    except Exception as err:      # noqa: BLE001
+        return False, str(err), {}
+
+    ok = bool(result.get("healthy"))
+    return ok, result.get("error") or "", result
+
+
+def _probe_api(url: str) -> dict:
+    """R45: تست واقعی اتصال به API (فقط GET /healthz و /v1/channels)."""
+    import json as _json
+    import urllib.error
+    import urllib.request
+
+    payload = {"reachable": False, "authorized": False, "channels": 0,
+               "records": 0, "error": "", "code": None}
+    try:
+        with urllib.request.urlopen(f"{url}/healthz", timeout=3) as response:
+            payload["reachable"] = response.status == 200
+            payload["code"] = response.status
+    except urllib.error.HTTPError as err:
+        payload["reachable"] = err.code == 200
+        payload["code"] = err.code
+        if not payload["reachable"]:
+            payload["error"] = f"/healthz → HTTP {err.code}"
+            return payload
+    except Exception as err:      # noqa: BLE001
+        # R53: خطای شبکه ⇒ فارسی روشن (refused/timeout/DNS)
+        from ...api.runner import _net_error_text
+
+        payload["error"] = f"/healthz بی‌پاسخ — {_net_error_text(err)}"
+        return payload
+
+    # نکته: توکن خام در دیتابیس ذخیره نمی‌شود (فقط هش)، پس تست بدون توکن
+    # فقط ۴۰۱ می‌گیرد. کد ۴۰۱ یعنی سرور سالم است ولی مجوز نداده؛ این خطا
+    # نیست. کد ۲۰۰ یعنی سرور در همان حالتِ محافظت‌شده پاسخ داده است.
+    try:
+        with urllib.request.urlopen(f"{url}/v1/channels", timeout=3) as response:
+            data = _json.loads(response.read().decode("utf-8"))
+        payload["authorized"] = True
+        payload["channels"] = int(data.get("meta", {}).get("count", 0))
+        payload["records"] = sum(int(c.get("records") or 0)
+                                 for c in data.get("channels", []))
+    except urllib.error.HTTPError as err:
+        if err.code == 401:
+            payload["code"] = 401
+            payload["authorized"] = False
+        else:
+            payload["error"] = f"/v1/channels → HTTP {err.code}"
+    except Exception as err:      # noqa: BLE001
+        from ...api.runner import _net_error_text
+
+        payload["error"] = f"/v1/channels بی‌پاسخ — {_net_error_text(err)}"
+    return payload
+
+
+def _api_storage_for_api():
+    from ...api.store import Storage
+
+    return Storage(config.api_database_path)
 
 
 DURATION_SETTING_KEYS = {
@@ -415,6 +702,336 @@ async def _dispatch_settings(context, query) -> int:
                 f"st:db_del_yes:{raw}", "st:dbs"
             ),
         )
+        return SETTINGS_PANEL
+
+    # --- R45: بخش API (فقط خواندن) ---
+    if action == "api":
+        return await _show_section(context, query, _api_text(), _api_keyboard())
+
+    if action == "caption":
+        return await _show_section(
+            context, query, _caption_text(), _caption_keyboard()
+        )
+
+    if action == "caption_toggle":
+        # R46 (سازگاری با دکمه‌های قدیمی در چت): کلید ساده ⇒ دو حالت پایه
+        enabled = not _caption_enabled()
+        db.set_setting("send_without_caption", enabled)
+        config.SEND_WITHOUT_CAPTION = enabled
+        # R55: حالت جدید هم هم‌گام می‌شود
+        db.set_setting("caption_mode", "none" if enabled else "channel")
+        try:
+            await query.answer(
+                _m("CAPTION_TOGGLED_ON") if enabled else _m("CAPTION_TOGGLED_OFF")
+            )
+        except TelegramError:
+            pass
+        return await _show_section(
+            context, query, _caption_text(), _caption_keyboard()
+        )
+
+    # --- R55: حالت‌ها و متن‌های کپشن سفارشی ---
+    if action.startswith("cap_mode:"):
+        from ...services.captions import VALID_MODES, caption_mode_label
+
+        value = action.split(":", 1)[1]
+        if value in VALID_MODES:
+            db.set_setting("caption_mode", value)
+        try:
+            await query.answer(
+                _m("CAPTION_MODE_SET_FMT").format(mode=caption_mode_label())
+            )
+        except TelegramError:
+            pass
+        return await _show_section(
+            context, query, _caption_text(), _caption_keyboard()
+        )
+
+    if action == "cap_add":
+        if db.count_file_captions() >= db.MAX_FILE_CAPTIONS:
+            try:
+                await query.answer(_m("CAPTION_TEXT_LIMIT"), show_alert=True)
+            except TelegramError:
+                pass
+            return await _show_section(
+                context, query, _caption_text(), _caption_keyboard()
+            )
+        await _show_prompt(context, query, _m("CAPTION_ASK_TEXT"))
+        return SETTINGS_CAPTION_TEXT
+
+    if action.startswith("cap_sel:"):
+        try:
+            cid = int(action.split(":", 1)[1])
+        except ValueError:
+            cid = 0
+        selected = list(getattr(config, "CAPTION_SELECTED_IDS", None) or [])
+        if cid and db.get_file_caption(cid):
+            if cid in selected:
+                selected.remove(cid)
+                toast = _m("CAPTION_SEL_OFF")
+            else:
+                selected.append(cid)
+                toast = _m("CAPTION_SEL_ON")
+            db.set_setting("caption_selected_ids", selected)
+        else:
+            toast = _m("CAPTION_DELETED")
+        try:
+            await query.answer(toast)
+        except TelegramError:
+            pass
+        return await _show_section(
+            context, query, _caption_text(), _caption_keyboard()
+        )
+
+    if action.startswith("cap_fix:"):
+        try:
+            cid = int(action.split(":", 1)[1])
+        except ValueError:
+            cid = 0
+        cap_row = db.get_file_caption(cid) if cid else None
+        if cap_row:
+            db.set_setting("caption_fixed_id", cid)
+            db.set_setting("caption_mode", "fixed")
+            toast = _m("CAPTION_FIXED_SET")
+        else:
+            toast = _m("CAPTION_DELETED")
+        try:
+            await query.answer(toast)
+        except TelegramError:
+            pass
+        return await _show_section(
+            context, query, _caption_text(), _caption_keyboard()
+        )
+
+    if action.startswith("cap_del:"):
+        try:
+            cid = int(action.split(":", 1)[1])
+        except ValueError:
+            cid = 0
+        removed = db.delete_file_caption(cid) if cid else False
+        if removed:
+            # از انتخاب‌شده‌ها/ثابت هم پاک شود
+            selected = [
+                i
+                for i in (getattr(config, "CAPTION_SELECTED_IDS", None) or [])
+                if i != cid
+            ]
+            db.set_setting("caption_selected_ids", selected)
+            if int(getattr(config, "CAPTION_FIXED_ID", 0) or 0) == cid:
+                db.set_setting("caption_fixed_id", 0)
+            toast = _m("CAPTION_DELETED")
+        else:
+            toast = _m("CAPTION_DELETED")
+        try:
+            await query.answer(toast)
+        except TelegramError:
+            pass
+        return await _show_section(
+            context, query, _caption_text(), _caption_keyboard()
+        )
+
+    if action.startswith("cap_show:"):
+        try:
+            cid = int(action.split(":", 1)[1])
+        except ValueError:
+            cid = 0
+        captions = db.get_file_captions()
+        cap_row = next((c for c in captions if c["id"] == cid), None)
+        if cap_row:
+            num = next(
+                (i for i, c in enumerate(captions, 1) if c["id"] == cid), 0
+            )
+            toast = _m("CAPTION_SHOW_FMT").format(
+                num=num, text=cap_row["text"], uses=cap_row.get("uses", 0)
+            )
+        else:
+            toast = _m("CAPTION_DELETED")
+        try:
+            # show_alert تا متن کامل (بدون محدودیت toast) دیده شود
+            await query.answer(toast, show_alert=True)
+        except TelegramError:
+            pass
+        return SETTINGS_PANEL
+
+    if action == "cap_preview":
+        from ...services.captions import (
+            caption_mode_label,
+            effective_caption_mode,
+            pick_caption,
+            render_caption_text,
+        )
+
+        picked = pick_caption()
+        if picked:
+            sample = {
+                "anime_name": "Sample Anime",
+                "season_num": "1",
+                "part_num": "2",
+                "quality": "1080p",
+                "episode_range": "1-12",
+            }
+            toast = _m("CAPTION_PREVIEW_FMT").format(
+                text=render_caption_text(picked["text"], sample)
+            )
+        else:
+            toast = _m("CAPTION_PREVIEW_EMPTY").format(mode=caption_mode_label())
+        try:
+            await query.answer(toast, show_alert=True)
+        except TelegramError:
+            pass
+        return SETTINGS_PANEL
+
+    if action == "api_new":
+        try:
+            from ...api import store
+        except ModuleNotFoundError:
+            # R48: نسخهٔ قدیمی/ناقصِ نصب — پیام روشن به‌جای «خطای غیرمنتظره»
+            return await _show_section(
+                context, query, _m("API_MODULE_MISSING"), _api_keyboard()
+            )
+
+        storage = _api_storage_for_api()
+        store.ensure_api_schema(db)
+        active = [t for t in store.list_tokens(storage) if not t["revoked_at"]]
+        if len(active) >= API_MAX_TOKENS:
+            # هم آلرت کوتاه، هم توضیح در همان پیام (اگر پنل قدیمی باشد)
+            await query.answer(_m("API_TOKEN_LIMIT"), show_alert=True)
+            return await _show_section(
+                context, query,
+                f"{_m('API_TOKEN_LIMIT')}\n\n{_api_text()}",
+                _api_keyboard(),
+            )
+        raw, info = store.create_token(storage, label="popmeta")
+        text, markup = _api_token_message(raw)
+        context.user_data["api_last_token_id"] = info["id"]
+        _store_prompt(context, query)
+        # R45: همان پیام پنل ثبت شود تا گیت پنل‌ها/حذف این پیام محرمانه را
+        # به‌عنوان پیام فعال بشناسد و دکمهٔ «🔙 بازگشت» هم همان را ادیت کند.
+        if query.message:
+            register_panel_message(context, query.message.message_id)
+        # R45: پیام توکن همیشه جای پیام پنل را می‌گیرد تا چت دو پیامه نشود؛
+        # _safe_edit خودش در صورت شکست ادیت، پیام تازه می‌فرستد.
+        await _safe_edit(query, text, markup)
+        return SETTINGS_PANEL
+
+    if action.startswith("api_rev:"):
+        try:
+            from ...api import store
+        except ModuleNotFoundError:
+            return await _show_section(
+                context, query, _m("API_MODULE_MISSING"), _api_keyboard()
+            )
+
+        token_id = action.split(":", 1)[1]
+        storage = _api_storage_for_api()
+        ok = store.revoke_token(storage, token_id)
+        text = _m("API_TOKEN_REVOKED" if ok else "API_TOKEN_NOT_FOUND")
+        return await _show_section(
+            context, query, f"{text}\n\n{_api_text()}", _api_keyboard()
+        )
+
+    if action == "api_reset":
+        await _safe_edit(
+            query,
+            _m("API_RESET_CONFIRM"),
+            settings_confirm_keyboard("st:api_reset_yes", "st:api"),
+        )
+        return SETTINGS_PANEL
+
+    if action == "api_reset_yes":
+        try:
+            from ...api import store
+        except ModuleNotFoundError:
+            return await _show_section(
+                context, query, _m("API_MODULE_MISSING"), _api_keyboard()
+            )
+
+        storage = _api_storage_for_api()
+        count = store.revoke_all_tokens(storage)
+        text = f"{_m('API_RESET_DONE')} ({count} توکن)\n\n{_api_text()}"
+        return await _show_section(context, query, text, _api_keyboard())
+
+    if action == "api_url":
+        await _show_prompt(context, query, _m("API_PROMPT_URL"))
+        return SETTINGS_API_URL
+
+    if action == "api_test":
+        # R53: تست دولایه — اول سرور داخلی، بعد (اگر تنظیم شده) آدرس عمومی.
+        # اگر سرور پایین باشد همین‌جا بالا می‌آید و نگهبان روشن می‌شود.
+        local_url = config.api_local_url
+        public_url = (config.API_PUBLIC_URL or "").strip()
+
+        started, start_error, run_info = await _start_api_server()
+        if not started:
+            logger.info("اجرای درون‌پروسهٔ API: %s", start_error)
+
+        result_local = await asyncio.get_running_loop().run_in_executor(
+            None, _probe_api, local_url
+        )
+        result_public = None
+        if public_url and public_url.rstrip("/") != local_url.rstrip("/"):
+            result_public = await asyncio.get_running_loop().run_in_executor(
+                None, _probe_api, public_url
+            )
+
+        info = _api_tokens()
+        restarted_note = ""
+        if run_info.get("started") or run_info.get("restarted"):
+            restarted_note = "\n" + _m("API_TEST_RESTARTED")
+
+        local_ok = bool(result_local["reachable"] and not result_local["error"])
+        public_ok = (
+            bool(result_public["reachable"] and not result_public["error"])
+            if result_public is not None
+            else None
+        )
+
+        if local_ok and public_ok in (True, None):
+            url = public_url or local_url
+            result = result_public or result_local
+            text = _m("API_TEST_OK").format(
+                url=url,
+                active=info["active"],
+                used=info["used"],
+                records=result["records"] or 0,
+                channels=result["channels"] or 0,
+            ) + restarted_note
+            if not result["authorized"]:
+                text += (
+                    "\n🔐 پاسخ /v1/channels: ۴۰۱ (سرور سالم و محافظت‌شده "
+                    "است؛ برای دادهٔ واقعی از POPMeta-Bot با توکن صدا بزن.)"
+                )
+        elif local_ok and public_ok is False:
+            # R53: سرور سالم است؛ مشکل از مسیر بیرونی/دامنه است
+            text = _m("API_TEST_LOCAL_OK_PUBLIC_FAIL").format(
+                error=result_public["error"] or "بدون پاسخ"
+            ) + restarted_note
+        elif not local_ok and public_ok is True:
+            text = _m("API_TEST_LOCAL_FAIL_PUBLIC_OK").format(
+                url=public_url,
+                error=result_local["error"] or "بدون پاسخ",
+            )
+        else:
+            # هیچ‌کدام پاسخ نداد — اگر پورت اشغال ولی بی‌پاسخ است پیام ویژه
+            if run_info.get("port_busy") or (not started and "پورت" in (start_error or "")):
+                text = _m("API_TEST_PORT_BUSY_DEAD").format(
+                    port=config.api_port,
+                    error=start_error or result_local["error"] or "بی‌پاسخ",
+                )
+            else:
+                text = _m("API_TEST_LOCAL_DOWN").format(
+                    port=config.api_port,
+                    error=start_error or result_local["error"] or "بدون پاسخ",
+                ) + restarted_note
+        return await _show_section(
+            context, query, f"{text}\n\n{_api_text()}", _api_keyboard()
+        )
+
+    if action == "api_wipe":
+        try:
+            await query.delete_message()
+        except TelegramError:
+            await _safe_edit(query, _m("API_TOKEN_CREATED"), None)
         return SETTINGS_PANEL
 
     # --- ناشناخته ---

@@ -10,8 +10,9 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from .config import config
-from .constants import Msg
+from .constants import Msg, OTHER_SEASONS
 from .database import db
+from .constants import format_quality  # R52 (بازنشر؛ پیشگیری از import حلقوی)
 from .keyboards import main_menu_for
 
 
@@ -670,11 +671,119 @@ def format_anime_title(
         return f"«{name}» (سینمایی)"
 
     title = f"«{name}»"
+    if is_other_season_name(season):
+        # R53: فرعی‌ها (OVA/ONA/Special/Spin-off) — شماره‌اند نه پارت؛
+        # «OVA 1» به‌جای «(OVA) P1» (درخواست کاربر).
+        number = "" if (not part or part == "ندارد") else f" {part}"
+        # R55: نمایش استاندارد («اسپین آف» قدیمی ⇒ «Spin-off»)
+        shown = display_other_season(season)
+        return f"«{name}» ({shown}{number})"
     if season:
         title += f" S{season}" if season.isdigit() else f" ({season})"
     if part and part != "ندارد":
         title += f" P{part}" if part.isdigit() else f" ({part})"
     return title
+
+
+# ============================================================================
+# R53 — شماره‌گذاری فرعی‌ها/سینمایی‌ها (OVA/ONA/Special/Spin-off)
+# ============================================================================
+
+# R55: داده‌های قدیمی که با «اسپین آف» فارسی ذخیره شده‌اند هم فرعی
+# شناخته می‌شوند (نمایش‌شان «Spin-off» می‌شود — display_other_season).
+_OTHER_SEASON_ALIASES = frozenset({
+    "اسپین آف", "اسپینآف", "spin off", "spinoff",
+})
+
+
+def is_other_season_name(season: Any) -> bool:
+    """R53/R55: فصل از نوع «سایر/فرعی» است؟ (OVA/ONA/Special/Spin-off)."""
+    lowered = (str(season or "")).strip().lower()
+    if lowered in _OTHER_SEASON_ALIASES:
+        return True
+    return lowered in {str(item).lower() for item in OTHER_SEASONS}
+
+
+def normalize_other_season(text: Any) -> Optional[str]:
+    """R53: متن تایپی کاربر ⇒ مقدار استاندارد OTHER_SEASONS (یا None).
+
+    «Spin-off»، «spin off»، «اسپین آف» (تایپ قدیمی کاربر) ⇒ «Spin-off»؛
+    «ova» ⇒ «OVA» و … (R55: مقدار استاندارد همیشه انگلیسی است)
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    lowered = raw.lower().replace("-", " ").replace("_", " ")
+    lowered = " ".join(lowered.split())
+    for item in OTHER_SEASONS:
+        cand = str(item).strip().lower().replace("-", " ").replace("_", " ")
+        cand = " ".join(cand.split())
+        if lowered == cand:
+            return item
+    # نگاشت‌های رایج انگلیسی به فارسی
+    aliases = {
+        "spin off": "Spin-off",
+        "spinoff": "Spin-off",
+        "اسپین آف": "Spin-off",
+        "اسپینآف": "Spin-off",
+    }
+    return aliases.get(lowered)
+
+
+def display_other_season(season: Any) -> str:
+    """R55: نام استانداردِ *نمایشی* فصل فرعی.
+
+    دادهٔ قدیمی «اسپین آف» ⇒ «Spin-off» (درخواست کاربر: «باید بنویسی
+    Spin-off هر جای ربات»). برای مقدار خالی/عادی همان ورودی برمی‌گردد.
+    """
+    raw = str(season or "").strip()
+    if not raw:
+        return ""
+    return normalize_other_season(raw) or raw
+
+
+def part_word_for(season: Any) -> str:
+    """R53: واژهٔ درست برای شمارهٔ فرعی‌ها — «شماره» به‌جای «پارت»."""
+    return "شماره" if is_other_season_name(season) else "پارت"
+
+
+def season_part_text(season: Any, part: Any) -> str:
+    """R53: برچسب فصل/پارت برای نمایش — «فصل 1 | پارت 2» یا «OVA | 1».
+
+    برای فرعی‌ها (OVA/ONA/Special/Spin-off) کلمهٔ «پارت» نوشته نمی‌شود
+    (درخواست کاربر: «این‌ها پارت نیستن فقط شماره هستن»).
+    """
+    season = str(season or "").strip()
+    part = str(part or "").strip()
+    if is_other_season_name(season):
+        # R55: نمایش استاندارد («اسپین آف» قدیمی ⇒ «Spin-off»)
+        shown = display_other_season(season)
+        return f"{shown} | {part}" if part else shown
+    text = f"فصل {season}" if season else "بدون فصل"
+    if part and part != "ندارد":
+        text += f" | پارت {part}"
+    return text
+
+
+def unique_number_suffix(existing: List[str], desired: str) -> str:
+    """R53: شمارهٔ یکتا برای موارد تکراری — «1» ⇒ «1 (2)»؛ خالی ⇒ «(2)».
+
+    existing: شماره‌های فعلیِ هم‌گروه‌ها (رشتهٔ خام). desired: شمارهٔ
+    درخواستی کاربر (ممکن است خالی/تکراری باشد). خروجی همیشه یکتاست و
+    برای نمایش تمیز است («Movie 1 (2)» / «OVA | 1 (2)»).
+    """
+    desired = str(desired or "").strip()
+    taken = {str(item or "").strip() for item in existing}
+
+    if desired not in taken:
+        return desired
+
+    idx = 2
+    while True:
+        candidate = f"{desired} ({idx})" if desired else f"({idx})"
+        if candidate not in taken:
+            return candidate
+        idx += 1
 
 
 def track_user(update: Update) -> None:

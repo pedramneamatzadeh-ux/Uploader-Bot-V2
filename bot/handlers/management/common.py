@@ -31,6 +31,9 @@ from ...keyboards import (
     main_menu_for,
 )
 from ...utils import (
+    is_other_season_name, season_part_text, part_word_for,  # R53
+    display_other_season,  # R55
+    
     build_download_link,
     fmt_tehran,
     get_database_name,
@@ -83,6 +86,12 @@ def _group_label(season: str, part: str, is_cinema: bool) -> str:
     if is_cinema:
         # R19c: سینماییِ بدون شماره ⇒ فقط «Movie» (بدون «?»)
         base = f"Movie {season}" if season else "Movie"
+    elif is_other_season_name(season):
+        # R53: فرعی‌ها (OVA/ONA/Special/Spin-off) — «OVA | 1»
+        # به‌جای «Season OVA | Part 1» (درخواست کاربر: پارت نیست، شماره است)
+        # R55: نمایش استاندارد («اسپین آف» قدیمی ⇒ «Spin-off»)
+        shown = display_other_season(season)
+        return f"{shown} | {part}" if part else shown
     elif season:
         base = f"Season {season}"
     else:

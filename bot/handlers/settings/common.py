@@ -62,6 +62,129 @@ def _human_duration(seconds) -> str:
     return f"{seconds} ثانیه"
 
 
+# ============================================================================
+# R49 — دسترسی امن به رشته‌های Msg (نصبِ ناهمگام = نسخهٔ قدیمی + کد تازه)
+# ============================================================================
+# اگر کاربر زیپ تازه را روی نصب قدیمی بریزد (یا برعکس)، ممکن است ماژول
+# constants بارگذاری‌شده کلید تازه‌ای نداشته باشد و AttributeError بدهد.
+_FAILSAFE_TEXTS = {
+    "CAPTION_TITLE": "🧾 کپشن فایل‌های آپلود",
+    "CAPTION_ON": "وضعیت: بدون کپشن",
+    "CAPTION_OFF": "وضعیت: با کپشن",
+    "CAPTION_TOGGLED_ON": "✅ از این به بعد فایل‌ها بدون کپشن ارسال می‌شوند.",
+    "CAPTION_TOGGLED_OFF": "✅ از این به بعد کپشن فایل‌ها هم ارسال می‌شود.",
+    "CAPTION_NOTE": (
+        "ℹ️ فقط فایل‌های آپلود (لینک کیفیت و پنل فصل)؛ پست‌ها و خلاصه "
+        "داستان تغییر نمی‌کنند."
+    ),
+    # R55 — کپشن سفارشی فایل‌ها (چند متن + حالت‌های انتخاب)
+    "CAPTION_MODE_NONE": "🚫 بدون کپشن",
+    "CAPTION_MODE_CHANNEL": "🗄 کپشن کانال",
+    "CAPTION_MODE_FIXED": "📌 یک متن ثابت",
+    "CAPTION_MODE_RANDOM_SELECTED": "🎲 رندوم بین انتخاب‌شده‌ها",
+    "CAPTION_MODE_RANDOM_ALL": "🎲 رندوم بین همهٔ متن‌ها",
+    "CAPTION_STATUS_FMT": "حالت فعلی: {mode}",
+    "CAPTION_LIST_TITLE": "📝 متن‌های ذخیره‌شده ({count}):",
+    "CAPTION_LIST_EMPTY": (
+        "📝 هنوز متنی ذخیره نشده — با «➕ افزودن متن کپشن» اولین متن را بفرست."
+    ),
+    "CAPTION_VARS_NOTE": (
+        "✨ در متن کپشن می‌توانی از متغیرهای {name} {season} {part} "
+        "{quality} {episode} هم استفاده کنی؛ هر کدام لحظهٔ ارسال با اطلاعات "
+        "همان فایل پر می‌شود (اختیاری است)."
+    ),
+    "CAPTION_ASK_TEXT": (
+        "📝 متن کپشن را بفرست.\n\n"
+        "می‌توانی از متغیرهای {name} {season} {part} {quality} {episode} "
+        "هم استفاده کنی (اختیاری).\n"
+        "برای انصراف «لغو» را بفرست."
+    ),
+    "CAPTION_TEXT_EMPTY": "❌ متن نمی‌تواند خالی باشد — دوباره بفرست.",
+    "CAPTION_TEXT_TOO_LONG": "❌ متن کپشن حداکثر ۱۰۰۰ نویسه است — کوتاه‌تر بفرست.",
+    "CAPTION_TEXT_DUP": "⚠️ همین متن قبلاً ذخیره شده است.",
+    "CAPTION_TEXT_LIMIT": "⚠️ حداکثر ۳۰ متن کپشن مجاز است — اول یکی را حذف کن.",
+    "CAPTION_TEXT_SAVED": "✅ متن کپشن ذخیره شد.",
+    "CAPTION_DELETED": "🗑 متن کپشن حذف شد.",
+    "CAPTION_FIXED_SET": (
+        "📌 متن انتخابی ثابت شد — از این به بعد فایل‌ها با همین کپشن ارسال می‌شوند."
+    ),
+    "CAPTION_SEL_ON": "✅ متن به انتخاب‌شده‌های رندوم اضافه شد.",
+    "CAPTION_SEL_OFF": "⬜ متن از انتخاب‌شده‌های رندوم برداشته شد.",
+    "CAPTION_SHOW_FMT": "📝 متن شمارهٔ {num}:\n\n{text}\n\n📥 {uses} بار ارسال شده.",
+    "CAPTION_PREVIEW_FMT": "👁 پیش‌نمایش کپشن فعال (نمونه):\n\n{text}",
+    "CAPTION_PREVIEW_EMPTY": (
+        "👁 پیش‌نمایش: در حال حاضر کپشن سفارشی فعالی نیست (حالت: {mode})."
+    ),
+    "CAPTION_MODE_SET_FMT": "✅ حالت ارسال کپشن: {mode}",
+    "API_TITLE": "🔌 API فقط‌خواندنی (برای POPMeta-Bot)",
+    "API_PROMPT_URL": (
+        "🌐 آدرس عمومی API را بفرست (مثال: https://api.example.com یا "
+        "http://127.0.0.1:8099)."
+    ),
+    "API_URL_INVALID": (
+        "❌ آدرس معتبر نیست؛ باید با http:// یا https:// شروع شود."
+    ),
+    "API_TOKEN_CREATED": (
+        "🔑 توکن تازه ساخته شد. ⚠️ فقط همین یک‌بار نمایش داده می‌شود."
+    ),
+    "API_TOKEN_LIMIT": "⚠️ حداکثر ۵ توکن فعال مجاز است. اول یکی را لغو کن.",
+    "API_TOKEN_REVOKED": "🗑 توکن لغو شد و از همین لحظه از کار افتاده است.",
+    "API_TOKEN_NOT_FOUND": "❌ توکن پیدا نشد یا قبلاً لغو شده است.",
+    "API_RESET_CONFIRM": "❓ همهٔ توکن‌های فعال لغو شوند؟",
+    "API_RESET_DONE": "♻️ همهٔ توکن‌ها لغو شدند.",
+    "API_TEST_OK": (
+        "✅ اتصال سالم است.\n🌐 {url}/v1/channels\n"
+        "🎫 توکن‌های فعال: {active} — استفاده‌شده: {used}\n"
+        "📦 رکوردها: {records} در {channels} کانال"
+    ),
+    "API_TEST_FAIL": "❌ اتصال برقرار نشد: {error}",
+    "API_SETUP_HINT": (
+        "ℹ️ سرور API جدا از ربات و فقط‌خواندنی اجرا می‌شود: "
+        "python3 -m bot.api.cli serve"
+    ),
+    "API_SECRET_WARNING": (
+        "🔐 این پیام محرمانه است؛ بعد از ذخیرهٔ توکن، آن را از چت پاک کن."
+    ),
+    "API_MODULE_MISSING": (
+        "❌ پکیج API روی این نصب وجود ندارد یا ناهمگام است (نسخهٔ قدیمی/"
+        "زیپِ ناقص). محتوای `bot.zip` را **داخل پوشهٔ `bot/`** بریز، "
+        "`__pycache__` را پاک کن و `python3 main.py` را دوباره اجرا کن."
+    ),
+}
+_CELLS: dict = {}
+
+
+def _msg(key: str, default: str = "⚠️ خطای متن پیام") -> str:
+    """R49: رشتهٔ پیام با پیش‌فرض امن — هرگز AttributeError نمی‌دهد.
+
+    برای رشته‌های `.format` دار، متن پیش‌فرض هم همان پارامترها را دارد و
+    فراخوان می‌تواند بی‌خطر `format` کند؛ برای همین `_m` خودش فرمت نمی‌کند.
+    """
+    try:
+        value = getattr(Msg, key)
+        if isinstance(value, str):
+            return value
+    except Exception:      # noqa: BLE001 — هیچ‌وقت پنل را نباید بشکند
+        pass
+    cell = _CELLS.get(key)
+    if cell is not None:
+        return cell
+    fallback = _FAILSAFE_TEXTS.get(key, default)
+    try:
+        _CELLS[key] = fallback
+    except Exception:      # noqa: BLE001
+        pass
+    return fallback
+
+
+def _msgs_equal(key: str, text: str) -> bool:
+    """R49: آیا متن دقیقاً همان رشتهٔ استاندارد است؟ (برای پیام تأیید)"""
+    try:
+        return text == getattr(Msg, key)
+    except Exception:      # noqa: BLE001
+        return text == _msg(key)
+
+
 def _panel_text() -> str:
     owner_id = config.OWNER_ID
     admins = [
@@ -91,9 +214,111 @@ def _panel_text() -> str:
                 else "کانال فایل‌ها"
             ),
             f"🗄️ دیتابیس‌های سفارشی: {len(databases)}",
+            # R55: حالت کپشن سفارشی فایل‌ها (به‌جای تاگل سادهٔ R46)
+            "🧾 کپشن فایل‌ها: " + _caption_mode_short(),
             f"🧩 نسخه: {BOT_VERSION} ({BOT_VERSION_DATE})",
         ]
     )
+
+
+def _caption_mode_short() -> str:
+    """R55: برچسب کوتاهِ حالت کپشن فایل‌ها برای صفحهٔ اصلی تنظیمات."""
+    try:
+        from ...services.captions import caption_mode_short
+
+        return caption_mode_short()
+    except Exception:  # noqa: BLE001 — پنل نباید بشکند
+        logger.debug("خواندن حالت کپشن ناموفق بود", exc_info=True)
+        return "نامشخص"
+
+
+def _api_storage():
+    """R45: Storage فقط‌خواندنیِ API روی همان فایل دیتابیس پروژه."""
+    from ...api.store import Storage
+
+    return Storage(config.api_database_path)
+
+
+def _api_tokens() -> dict:
+    """R45: خلاصهٔ وضعیت توکن‌ها — هرگز خطا نمی‌دهد."""
+    info = {"active": 0, "used": 0, "revoked": 0, "last_used": None,
+            "error": None}
+    try:
+        from ...api import store
+
+        storage = _api_storage()
+        store.ensure_api_schema(db)
+        tokens = store.list_tokens(storage)
+        for token in tokens:
+            if token["revoked_at"]:
+                info["revoked"] += 1
+                continue
+            info["active"] += 1
+            if token["last_used_at"]:
+                info["used"] += 1
+                if not info["last_used"] or token["last_used_at"] > info["last_used"]:
+                    info["last_used"] = token["last_used_at"]
+    except Exception as err:      # noqa: BLE001 — پنل نباید بشکند
+        logger.warning("خواندن وضعیت API ناموفق بود: %s", err)
+        info["error"] = str(err)
+    return info
+
+
+def _api_text() -> str:
+    """R45: متن صفحهٔ «🔌 API» در تنظیمات."""
+    info = _api_tokens()
+    url = config.API_PUBLIC_URL or config.api_local_url
+    source = "تنظیم‌شده" if config.API_PUBLIC_URL else "پیش‌فرض محلی"
+    lines = [
+        _msg("API_TITLE"),
+        "─" * 26,
+        "🔒 دسترسی: فقط خواندن (GET) — امکان تغییر داده وجود ندارد",
+        f"🌐 آدرس: {url} ({source})",
+        f"🎫 توکن‌های فعال: {info['active']}",
+        f"📡 استفاده‌شده: {info['used']}",
+        f"🗑 لغوشده: {info['revoked']}",
+    ]
+    if info["last_used"]:
+        lines.append(f"🕒 آخرین استفاده: {info['last_used']}")
+    if info["error"]:
+        lines.append(f"⚠️ خطای خواندن وضعیت: {info['error']}")
+    # R53: وضعیت زندهٔ سرور (با نگهبان)
+    try:
+        from ...api import runner as _api_runner
+
+        st = _api_runner.status()
+        if st.get("healthy"):
+            lines.append(
+                f"🟢 سرور API داخلی: سالم (پورت {st['port']})"
+            )
+        else:
+            lines.append(
+                f"🔴 سرور API داخلی: قطع ({st.get('error') or 'نامشخص'})"
+            )
+        if st.get("restarts"):
+            lines.append(f"🔄 راه‌اندازی مجدد خودکار: {st['restarts']} بار")
+    except Exception:      # noqa: BLE001 — پنل نباید بشکند
+        pass
+    lines += [
+        "─" * 26,
+        "🔗 مسیرها: /v1/channels · /v1/uploads · /v1/changes",
+        _msg("API_SETUP_HINT"),
+    ]
+    return "\n".join(lines)
+
+
+def _api_token_rows() -> list:
+    """R45: (توکن‌ها، برچسب‌ها) برای نمایش دکمه‌ها."""
+    try:
+        from ...api import store
+
+        storage = _api_storage()
+        return [
+            token for token in store.list_tokens(storage)
+            if not token["revoked_at"]
+        ]
+    except Exception:       # noqa: BLE001
+        return []
 
 
 def _user_names() -> dict:
@@ -377,22 +602,28 @@ def _dbs_text() -> str:
 # ============================================================================
 # ابزارهای داخلی
 # ============================================================================
-async def _safe_edit(query, text: str, reply_markup) -> None:
-    """ویرایش پیام callback؛ در صورت شکست (پیام قدیمی) پیام تازه می‌فرستد."""
+async def _safe_edit(query, text: str, reply_markup) -> bool:
+    """ویرایش پیام callback؛ در صورت شکست (پیام قدیمی) پیام تازه می‌فرستد.
+
+    R45: خروجی True/False برگردانده می‌شود تا فراخوان بتواند بفهمد متن
+    نمایش داده شد یا نه (استفاده‌های قبلی این مقدار را نادیده می‌گیرند).
+    """
     try:
         await query.edit_message_text(text, reply_markup=reply_markup)
-        return
+        return True
     except TelegramError as err:
         if "not modified" in str(err).lower():
-            return
+            return True
         logger.debug("ویرایش پیام پنل ناموفق: %s", err)
 
     if not query.message:
-        return
+        return False
     try:
         await query.message.reply_text(text, reply_markup=reply_markup)
+        return True
     except TelegramError:
         logger.debug("ارسال پیام پنل ناموفق", exc_info=True)
+        return False
 
 
 async def _edit_by_id(

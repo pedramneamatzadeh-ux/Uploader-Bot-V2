@@ -20,6 +20,8 @@ from ...decorators import admin_only
 from ...keyboards import ib
 from ...services.delivery import send_summary_photo
 from ...utils import (
+    is_other_season_name, season_part_text, part_word_for,  # R53
+    
     build_download_link,
     fmt_tehran,
     get_default_channel_chat_id,
@@ -159,6 +161,9 @@ def _summary_ref(manage: dict) -> tuple:
             if season
             else f"🎬 {display} — Movie"
         )
+    elif is_other_season_name(season):
+        # R53: فرعی‌ها «OVA | 1» — بدون کلمهٔ «پارت»
+        label = f"🎬 {display} — {season_part_text(season, part)}"
     else:
         label = f"🎬 {display} — فصل {season or '؟'}"
         if part:
@@ -364,7 +369,9 @@ async def handle_summary_callback(
 
     if data == "mg_sum_del_photo":
         summary = db.get_season_summary(name, season, part)
-        if not summary or not summary.get("photo_file_id"):
+        # R50: قبلاً فقط photo_file_id چک می‌شد و عکسِ کانالی
+        # (photo_chat_id/photo_msg_id) «ثبت‌نشده» حساب می‌شد و حذف نمی‌شد.
+        if not summary or not _has_photo(summary):
             await query.answer(
                 "❌ عکسی ثبت نشده است.", show_alert=True
             )
@@ -432,14 +439,18 @@ async def handle_summary_text(
         )
         return MANAGE_SUMMARY_TEXT
 
-    current = db.get_season_summary(name, _season, _part)
+    current = db.get_season_summary(name, _season, _part) or {}
+    # R50: ویرایش متن فقط متن را عوض می‌کند — عکس (file_id قدیمی یا
+    # کانالی) عیناً حفظ می‌شود (قبلاً photo_chat_id/photo_msg_id پاک می‌شد).
     db.set_season_summary(
         name,
         _season,
         text,
-        photo_file_id=(current or {}).get("photo_file_id"),
+        photo_file_id=current.get("photo_file_id"),
         created_by=update.effective_user.id,
         part_num=_part,
+        photo_chat_id=current.get("photo_chat_id"),
+        photo_msg_id=current.get("photo_msg_id"),
     )
     manage.pop("summary_wait", None)
     context.user_data["manage"] = manage

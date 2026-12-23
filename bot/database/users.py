@@ -493,3 +493,130 @@ class UsersMixin:
                 )
 
         return None
+
+    # ------------------------------------------------------------------
+    # R55 — بازدید خلاصه داستان / پست‌ها (آمار کاربران)
+    # ------------------------------------------------------------------
+    def record_view_event(
+        self,
+        user_id: int,
+        view_type: str,
+        anime_name: str = "",
+        season_num: str = "",
+        part_num: str = "",
+        post_id: str = "",
+        post_name: str = "",
+    ) -> None:
+        """R55: ثبت یک بازدید موفق ('summary' یا 'post') برای آمار.
+
+        مثل record_download — ردیف تازه؛ در کنار آمار دانلود/کاربران
+        نگه داشته می‌شود و هیچ دادهٔ قبلی را عوض نمی‌کند.
+        """
+        kind = "post" if view_type == "post" else "summary"
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO view_events (
+                    user_id, view_type, anime_name, season_num,
+                    part_num, post_id, post_name
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    kind,
+                    (anime_name or "").strip(),
+                    (season_num or "").strip(),
+                    (part_num or "").strip(),
+                    (post_id or "").strip(),
+                    (post_name or "").strip(),
+                ),
+            )
+
+    def get_view_counts(self) -> Dict[str, int]:
+        """R55: شمار کل بازدیدها — {'summary': N, 'post': M, 'total': N+M}."""
+        counts = {"summary": 0, "post": 0, "total": 0}
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT view_type, COUNT(*) AS n
+                FROM view_events
+                GROUP BY view_type
+                """
+            ).fetchall()
+        for row in rows:
+            key = row["view_type"] if row["view_type"] in ("summary", "post") else "summary"
+            counts[key] = row["n"]
+        counts["total"] = counts["summary"] + counts["post"]
+        return counts
+
+    def get_recent_view_events(
+        self,
+        limit: int = 10,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """R55: آخرین بازدیدها با نام کاربر (جدیدترین اول)."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    view_events.*,
+                    users.username,
+                    users.first_name,
+                    users.last_name
+                FROM view_events
+                LEFT JOIN users
+                    ON users.user_id = view_events.user_id
+                ORDER BY view_events.id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_view_events(self) -> int:
+        with self.connect() as connection:
+            return connection.execute(
+                "SELECT COUNT(*) FROM view_events"
+            ).fetchone()[0]
+
+    def get_user_view_info(self) -> Dict[int, Dict[str, Any]]:
+        """R55: برای هر کاربر — شمار بازدید خلاصه/پست + آخرین بازدید.
+
+        خروجی: {user_id: {"summary": n, "post": m, "last": {...} یا None}}
+        (دقیقاً هم‌شکل get_user_download_info).
+        """
+        with self.connect() as connection:
+            count_rows = connection.execute(
+                """
+                SELECT
+                    user_id,
+                    SUM(CASE WHEN view_type = 'summary' THEN 1 ELSE 0 END)
+                        AS summary_count,
+                    SUM(CASE WHEN view_type = 'post' THEN 1 ELSE 0 END)
+                        AS post_count
+                FROM view_events
+                GROUP BY user_id
+                """
+            ).fetchall()
+            last_rows = connection.execute(
+                """
+                SELECT *
+                FROM view_events
+                WHERE id IN (SELECT MAX(id) FROM view_events GROUP BY user_id)
+                """
+            ).fetchall()
+
+        info: Dict[int, Dict[str, Any]] = {}
+        for row in count_rows:
+            info[row["user_id"]] = {
+                "summary": row["summary_count"],
+                "post": row["post_count"],
+                "last": None,
+            }
+        for row in last_rows:
+            entry = info.setdefault(
+                row["user_id"], {"summary": 0, "post": 0, "last": None}
+            )
+            entry["last"] = dict(row)
+        return info

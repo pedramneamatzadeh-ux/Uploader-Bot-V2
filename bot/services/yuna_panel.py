@@ -17,7 +17,7 @@ from telegram import InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
-from ..constants import Msg
+from ..constants import Msg, format_quality  # R52: نمایش بریسی کیفیت
 from ..database import db
 from ..keyboards import ib
 from ..utils import fmt_tehran, format_anime_title, track_user
@@ -217,7 +217,7 @@ def home_text(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> str:
     last = (totals or {}).get("last")
     if last:
         quality = last.get("quality") or ""
-        suffix = f" • {quality}" if quality else ""
+        suffix = f" • {format_quality(quality)}" if quality else ""
         text += f"\n\n📺 آخرین بار: {_title(last)}{suffix}"
     return _fit(text)
 
@@ -234,7 +234,7 @@ def history_text(
         "",
     ]
     for row in rows:
-        quality = row.get("last_quality") or "—"
+        quality = format_quality(row.get("last_quality") or "—")
         lines.append(f"🎬 {_title(row)} • {quality}")
         lines.append(f"🕐 {fmt_tehran(row.get('last_at'))}")
     if total_pages > 1:

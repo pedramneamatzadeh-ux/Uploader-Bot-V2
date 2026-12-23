@@ -19,7 +19,6 @@ safe_edit_or_send روی manage["list_message_id"] ⇒ بستن پنل R15
 خودکار پوشش می‌دهد.
 """
 import logging
-import re
 from typing import Any, Dict, List, Optional
 
 from telegram import InlineKeyboardMarkup, Update
@@ -34,7 +33,11 @@ from ...constants import (
 )
 from ...database import db
 from ...keyboards import ib
-from ...utils import safe_edit_or_send, validate_anime_name
+from ...utils import (
+    is_other_season_name, season_part_text, part_word_for,  # R53
+    safe_edit_or_send,
+    validate_anime_name,
+)
 from .common import _manage
 from .detail import show_link_detail
 from .episodes import show_episode_list
@@ -43,7 +46,6 @@ from .qualities import show_quality_list
 
 logger = logging.getLogger(__name__)
 
-_SPLIT_PATTERN = re.compile(r"[,،]")
 
 
 def _extra_kwargs(manage: Dict[str, Any]) -> Dict[str, Any]:
@@ -73,10 +75,8 @@ def _scope_group_text(manage: Dict[str, Any]) -> str:
     if manage.get("is_cinema"):
         # R19: سینماییِ بدون شماره
         return f"سینمایی شماره {season}" if season else "سینمایی (شماره ندارد)"
-    text = f"فصل {season}" if season else "بدون فصل"
-    if part:
-        text += f" | پارت {part}"
-    return text
+    # R53: فرعی‌ها «OVA | 1» — بدون کلمهٔ «پارت» (درخواست کاربر)
+    return season_part_text(season, part)
 
 
 def extras_ret_state(manage: Dict[str, Any]) -> int:
@@ -181,7 +181,8 @@ async def start_extras_add(
     text = (
         f"➕ افزودن اسم اضافی — {where}\n\n"
         "اسم انگلیسی را وارد کن:\n"
-        "• چند اسم با «,» جدا شوند — مثال: one piece, attack on titan\n"
+        "• هر متنی که بفرستی **یک اسم** حساب می‌شود — حتی اگر وسطش "
+        "«,» باشد (مثل: one piece, film z)\n"
         "• اسم تکراری خودکار رد می‌شود.\n"
         "• این اسم‌ها فقط در جستجوی مدیریت اثر می‌کنند.\n\n"
         "برای لغو دکمهٔ زیر را بزن یا «لغو» بفرست."
@@ -210,12 +211,13 @@ async def handle_extra_text(
         await show_extras_panel(chat_id, context)
         return ret
 
-    parts = [p.strip() for p in _SPLIT_PATTERN.split(text) if p.strip()]
+    # R50: «افزودن اسم» ⇒ کل متنِ فرستاده‌شده **یک اسم** است؛ حتی اگر
+    # وسطش «,»/«،» باشد چند اسم نمی‌شود (درخواست کاربر).
     valid: List[str] = []
     invalid: List[str] = []
-    for part in parts:
-        ok, _err = validate_anime_name(part)
-        (valid if ok else invalid).append(part)
+    if text:
+        ok, _err = validate_anime_name(text)
+        (valid if ok else invalid).append(text)
 
     if not valid:
         lines = ["❌ هیچ اسم معتبری پیدا نشد:"]

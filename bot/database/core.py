@@ -168,6 +168,25 @@ class CoreMixin:
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
 
+                CREATE TABLE IF NOT EXISTS view_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    view_type TEXT NOT NULL DEFAULT 'summary',
+                    anime_name TEXT NOT NULL DEFAULT '',
+                    season_num TEXT NOT NULL DEFAULT '',
+                    part_num TEXT NOT NULL DEFAULT '',
+                    post_id TEXT NOT NULL DEFAULT '',
+                    post_name TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS file_captions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    text TEXT NOT NULL,
+                    uses INTEGER NOT NULL DEFAULT 0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
                 CREATE TABLE IF NOT EXISTS season_summaries (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     anime_name TEXT NOT NULL,
@@ -198,6 +217,12 @@ class CoreMixin:
                 CREATE INDEX IF NOT EXISTS idx_post_messages_post
                     ON post_messages(post_id);
 
+                CREATE INDEX IF NOT EXISTS idx_view_events_created
+                    ON view_events(created_at);
+
+                CREATE INDEX IF NOT EXISTS idx_view_events_user
+                    ON view_events(user_id);
+
                 -- R26: لینک پایدار هر فصل/پارت/سینمایی/OVA (پنل کاربر)
                 CREATE TABLE IF NOT EXISTS group_links (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -208,9 +233,12 @@ class CoreMixin:
                     share_code TEXT NOT NULL UNIQUE,
                     status TEXT NOT NULL DEFAULT 'active',
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE (anime_name, season_num, part_num, anime_type)
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
+
+                -- R53: ایندکس کلید گروه (چند کد می‌توانند به یک کلید اشاره کنند)
+                CREATE INDEX IF NOT EXISTS idx_group_links_key
+                    ON group_links(anime_name, season_num, part_num);
 
                 CREATE INDEX IF NOT EXISTS idx_group_links_code
                     ON group_links(share_code);
@@ -378,6 +406,54 @@ class CoreMixin:
                 """
             )
 
+            # --- R53: حذف UNIQUE ترکیبی group_links (چند کد برای یک کلید) ---
+            # قبلاً هر (نام، فصل، پارت، نوع) فقط یک کد لینک داشت و در ادغام/
+            # جابه‌جایی، کد قدیمی حذف می‌شد («لینک فصل عوض شد»). حالا چند
+            # کد می‌توانند به یک کلید اشاره کنند تا هیچ لینکی از کار نیفتد.
+            try:
+                row = connection.execute(
+                    "SELECT sql FROM sqlite_master "
+                    "WHERE type='table' AND name='group_links'"
+                ).fetchone()
+                ddl = (row[0] or "") if row else ""
+                if "UNIQUE (anime_name, season_num, part_num, anime_type)" in ddl:
+                    connection.executescript(
+                        """
+                        BEGIN;
+                        CREATE TABLE group_links_new (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            anime_name TEXT NOT NULL,
+                            season_num TEXT NOT NULL DEFAULT '',
+                            part_num TEXT NOT NULL DEFAULT '',
+                            anime_type TEXT NOT NULL DEFAULT '',
+                            share_code TEXT NOT NULL UNIQUE,
+                            status TEXT NOT NULL DEFAULT 'active',
+                            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                        );
+                        INSERT INTO group_links_new
+                            (id, anime_name, season_num, part_num,
+                             anime_type, share_code, status,
+                             created_at, updated_at)
+                        SELECT id, anime_name, season_num, part_num,
+                               anime_type, share_code, status,
+                               created_at, updated_at
+                        FROM group_links;
+                        DROP TABLE group_links;
+                        ALTER TABLE group_links_new RENAME TO group_links;
+                        CREATE INDEX IF NOT EXISTS idx_group_links_code
+                            ON group_links(share_code);
+                        CREATE INDEX IF NOT EXISTS idx_group_links_key
+                            ON group_links(anime_name, season_num, part_num);
+                        COMMIT;
+                        """
+                    )
+                    logger.info(
+                        "R53: ساختار group_links به‌روز شد (چند کد برای هر کلید)."
+                    )
+            except sqlite3.Error as exc:      # noqa: PERF203
+                logger.warning("مهاجرت group_links (R53) ناموفق بود: %s", exc)
+
             # --- R12-1: مهاجرت جدول نام ظاهری به سطح (نام، فصل، پارت) ---
             # ردیف‌های قدیمی (به‌ازای کل نام واقعی) با season='' و part=''
             # نگه داشته می‌شوند = «برچسب پیش‌فرض کل نام» ⇒ گروه‌بندی
@@ -507,6 +583,17 @@ class CoreMixin:
                     """,
                     (default_status,),
                 )
+
+            # R44: زیرساخت API فقط‌خواندنی (فقط جدول‌های تازه + تریگر؛
+            # هیچ ستونی به جدول‌های موجود اضافه نمی‌شود و داده‌های فعلی
+            # دست‌نخورده می‌مانند).
+            try:
+                from ..api.store import ensure_api_schema, seed_change_baseline
+
+                ensure_api_schema(connection)
+                seed_change_baseline(connection)
+            except Exception as err:      # noqa: BLE001 — استارت نباید بشکند
+                logger.warning("آماده‌سازی API ممکن نشد: %s", err)
 
             # باقی‌مانده (کانال ناشناخته) ⇒ اتمام پخش
             connection.execute(

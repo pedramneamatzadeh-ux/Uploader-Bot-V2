@@ -40,6 +40,9 @@ from ...keyboards import (
     quality_keyboard,
 )
 from ...utils import (
+    is_other_season_name, season_part_text, part_word_for,  # R53
+    display_other_season,  # R55
+    
     build_download_link,
     fmt_tehran,
     get_default_channel_chat_id,
@@ -78,9 +81,17 @@ async def show_ongoing_anime_list(
             icon = "🟢" if item["status"] == "active" else "🔴"
             season = item.get("season_num") or "نامشخص"
             part = item.get("part_num") or "ندارد"
-            lines.append(
-                f"{idx}. {icon} {item['anime_name']} | فصل {season} | پارت {part}"
-            )
+            if is_other_season_name(item.get("season_num")):
+                # R53: فرعی‌ها «OVA | 1» — بدون کلمهٔ «پارت»
+                lines.append(
+                    f"{idx}. {icon} {item['anime_name']} | "
+                    + season_part_text(
+                        item.get("season_num"), item.get("part_num"))
+                )
+            else:
+                lines.append(
+                    f"{idx}. {icon} {item['anime_name']} | فصل {season} | پارت {part}"
+                )
             short = item["anime_name"]
             if len(short) > 20:
                 short = short[:17] + "..."
@@ -134,6 +145,16 @@ async def show_ongoing_anime_detail(
 
     status_text = "فعال ✅" if item["status"] == "active" else "غیرفعال 🔴"
     part_display = item.get("part_num") or "ندارد"
+    # R53: فرعی‌ها (OVA/ONA/Special/Spin-off) شماره دارند نه پارت
+    if is_other_season_name(item.get("season_num")):
+        # R55: نمایش استاندارد («اسپین آف» قدیمی ⇒ «Spin-off»)
+        season_line = (
+            f"🎞️ فرعی: {display_other_season(item.get('season_num'))}\n"
+        )
+        part_line_txt = f"🔢 شماره: {part_display}\n"
+    else:
+        season_line = f"🎞️ فصل: {item.get('season_num') or 'نامشخص'}\n"
+        part_line_txt = f"📦 پارت: {part_display}\n"
 
     # R7: آیا لینک‌های (نام+فصل+پارت) همگی اتمام پخش شده‌اند؟
     triple_name = item["anime_name"]
@@ -150,8 +171,8 @@ async def show_ongoing_anime_detail(
     text = (
         "📋 جزئیات انیمه درحال پخش:\n\n"
         f"🎬 نام: {item['anime_name']}\n"
-        f"🎞️ فصل: {item.get('season_num') or 'نامشخص'}\n"
-        f"📦 پارت: {part_display}\n"
+        f"{season_line}"
+        f"{part_line_txt}"
         f"📊 وضعیت: {status_text}\n"
         f"⏳ پخش لینک‌ها: {'اتمام پخش 🏁' if is_finished else 'درحال پخش'}\n"
         f"👤 ثبت‌کننده: {item['admin_id']}\n"

@@ -31,6 +31,10 @@ from ...keyboards import (
     main_menu_for,
 )
 from ...utils import (
+    is_other_season_name, season_part_text, part_word_for,  # R53
+    display_other_season,  # R55
+    
+    format_quality,  # R52
     build_download_link,
     fmt_tehran,
     get_database_name,
@@ -111,6 +115,14 @@ async def show_link_detail(
         lines.append(
             f"🎞️ سینمایی شماره: {link.get('season_num') or 'ندارد'}"
         )
+    elif is_other_season_name(link.get("season_num")):
+        # R53: فرعی‌ها (OVA/ONA/Special/Spin-off) شماره دارند نه پارت
+        # R55: نمایش استاندارد («اسپین آف» قدیمی ⇒ «Spin-off»)
+        lines.append(
+            f"🎞️ فرعی: {display_other_season(link.get('season_num'))}"
+        )
+        lines.append(f"🔢 شماره: {link.get('part_num') or 'ندارد'}")
+        lines.append(f"📺 قسمت‌ها: {link['episode_range']}")
     else:
         lines.append(f"🎞️ فصل: {link.get('season_num') or 'نامشخص'}")
         lines.append(f"📦 پارت: {link.get('part_num') or 'ندارد'}")
@@ -118,7 +130,7 @@ async def show_link_detail(
 
     lines.extend(
         [
-            f"📹 کیفیت: {link['quality']}",
+            f"📹 کیفیت: {format_quality(link['quality'])}",  # R52
             (
                 "🖨 بلوری: بله ✅"
                 if link.get("is_bluray")

@@ -11,6 +11,8 @@ from telegram.ext import ContextTypes, ConversationHandler
 from ...config import config
 from ...constants import (
     SETTINGS_ADMIN,
+    SETTINGS_API_URL,
+    SETTINGS_CAPTION_TEXT,
     SETTINGS_CHANNEL,
     SETTINGS_DB_CHAT,
     SETTINGS_DB_NAME,
@@ -222,6 +224,112 @@ async def receive_duration_input(
         context.user_data.get("st_msg"),
         full,
         settings_duration_keyboard(kind),
+    )
+    return SETTINGS_PANEL
+
+
+@owner_only
+async def receive_caption_text_input(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> int:
+    """R55: دریافت متن کپشن سفارشی فایل‌ها از مالک (پنل «🧾 کپشن فایل‌ها»)."""
+    cancel_state = await _handle_text_cancel(update, context)
+    if cancel_state is not None:
+        return cancel_state
+
+    from .common import _msg
+    from .panel import _caption_keyboard, _caption_text
+
+    text = (update.message.text or "").strip()
+    if not text:
+        await _retry_input(
+            update, context, _msg("CAPTION_TEXT_EMPTY"), _msg("CAPTION_ASK_TEXT")
+        )
+        return SETTINGS_CAPTION_TEXT
+    if len(text) > 1000:
+        await _retry_input(
+            update, context, _msg("CAPTION_TEXT_TOO_LONG"), _msg("CAPTION_ASK_TEXT")
+        )
+        return SETTINGS_CAPTION_TEXT
+    if db.count_file_captions() >= db.MAX_FILE_CAPTIONS:
+        # سقف در لحظهٔ فشردن دکمه هم چک شده؛ این‌جا مسابقه‌ها را هم می‌گیرد
+        await _edit_by_id(
+            context,
+            context.user_data.get("st_chat"),
+            context.user_data.get("st_msg"),
+            _msg("CAPTION_TEXT_LIMIT"),
+            _caption_keyboard(),
+        )
+        return SETTINGS_PANEL
+
+    if any(cap["text"] == text for cap in db.get_file_captions()):
+        await _edit_by_id(
+            context,
+            context.user_data.get("st_chat"),
+            context.user_data.get("st_msg"),
+            _msg("CAPTION_TEXT_DUP") + "\n\n" + _caption_text(),
+            _caption_keyboard(),
+        )
+        return SETTINGS_PANEL
+
+    db.add_file_caption(text)
+    await _edit_by_id(
+        context,
+        context.user_data.get("st_chat"),
+        context.user_data.get("st_msg"),
+        _msg("CAPTION_TEXT_SAVED") + "\n\n" + _caption_text(),
+        _caption_keyboard(),
+    )
+    return SETTINGS_PANEL
+
+
+@owner_only
+async def receive_api_url_input(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> int:
+    """R45: دریافت آدرس عمومی API از مالک (پنل تنظیمات → 🔌 API)."""
+    cancel_state = await _handle_text_cancel(update, context)
+    if cancel_state is not None:
+        return cancel_state
+
+    from .common import _msg
+    from .panel import _api_keyboard
+    try:
+        from ...api import store
+    except ModuleNotFoundError:
+        # R49: نصب ناقص ⇒ پیام روشن، بدون AttributeError/ImportError
+        await _retry_input(
+            update, context, _msg("API_MODULE_MISSING"), _msg("API_PROMPT_URL")
+        )
+        return SETTINGS_API_URL
+
+    text = (update.message.text or "").strip().rstrip("/")
+    normalized = config._normalize_api_url(text)
+    if not normalized:
+        await _retry_input(
+            update, context, _msg("API_URL_INVALID"), _msg("API_PROMPT_URL")
+        )
+        return SETTINGS_API_URL
+
+    db.set_setting("api_public_url", normalized)
+    db.set_setting("api_enabled", True)
+    store.ensure_api_schema(db)
+
+    try:
+        from .common import _api_text
+
+        body = f"✅ آدرس API ثبت شد: {normalized}\n\n{_api_text()}"
+    except Exception:       # noqa: BLE001
+        body = f"✅ آدرس API ثبت شد: {normalized}"
+
+    await _edit_by_id(
+        context,
+        context.user_data.get("st_chat"),
+        context.user_data.get("st_msg"),
+        body,
+        _api_keyboard(),
     )
     return SETTINGS_PANEL
 

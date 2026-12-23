@@ -41,6 +41,10 @@ from ...keyboards import (
     season_keyboard,
 )
 from ...utils import (
+    is_other_season_name, season_part_text, part_word_for,  # R53
+    display_other_season,  # R55
+    
+    format_quality,  # R52
     build_download_link,
     build_group_link,
     get_default_channel_chat_id,
@@ -56,6 +60,7 @@ from ...utils import (
 from .common import (
     EPISODE_QUESTION_TEXT,
     MOVIE_QUESTION_TEXT,
+    episode_question_text_for,
     set_question_message,
 )
 
@@ -89,8 +94,16 @@ async def show_upload_confirm(
         if base.get("anime_type"):
             lines.append(f"🏷️ نوع: {base['anime_type']}")
         lines.append(f"🎬 انیمه: {base.get('anime_name', '')}")
-        lines.append(f"🎞️ فصل: {base.get('season_num') or 'نامشخص'}")
-        lines.append(f"📦 پارت: {base.get('part_num') or 'ندارد'}")
+        if is_other_season_name(base.get("season_num")):
+            # R53: فرعی‌ها شماره دارند نه پارت
+            # R55: نمایش استاندارد («اسپین آف» قدیمی ⇒ «Spin-off»)
+            lines.append(
+                f"🎞️ فرعی: {display_other_season(base.get('season_num'))}"
+            )
+            lines.append(f"🔢 شماره: {base.get('part_num') or 'ندارد'}")
+        else:
+            lines.append(f"🎞️ فصل: {base.get('season_num') or 'نامشخص'}")
+            lines.append(f"📦 پارت: {base.get('part_num') or 'ندارد'}")
         lines.append(
             f"📺 قسمت‌ها: {base.get('episode_range') or 'نامشخص'}"
         )
@@ -102,7 +115,7 @@ async def show_upload_confirm(
     lines.append("کیفیت‌ها:")
     for idx, item in enumerate(base.get("qualities") or [], 1):
         lines.append(
-            f"{idx}. {item['quality']} → محدوده {item['channel_msg_range']}"
+            f"{idx}. {format_quality(item['quality'])} → محدوده {item['channel_msg_range']}"  # R52
         )
 
     lines.append("\nآیا اطلاعات صحیح است؟")
@@ -191,7 +204,12 @@ async def confirm_upload(
             set_question_message(context, query.message.message_id)
             return MOVIE_NUM
 
-        await query.edit_message_text(EPISODE_QUESTION_TEXT)
+        # R54: فرعی‌ها ⇒ راهنمای کد غیرعددی (20.5 / 19R)
+        await query.edit_message_text(
+            episode_question_text_for(
+                context.user_data.get("season_num") or ""
+            )
+        )
         return EPISODE_RANGE
 
     # confirm_save
@@ -265,7 +283,7 @@ async def confirm_upload(
             return ConversationHandler.END
 
         link = await build_download_link(context, session_id)
-        links_text += f"🔗 {item['quality']}: <code>{link}</code>\n"
+        links_text += f"🔗 {format_quality(item['quality'])}: <code>{link}</code>\n"  # R52
 
     keyboard = [
         [

@@ -196,6 +196,58 @@ class Config:
 
         return base if value is None else value
 
+    # ------------------------------------------------------------------
+    # R46: ارسال فایل‌های آپلود بدون کپشن (پیش‌فرض روشن — درخواست کاربر)
+    # ------------------------------------------------------------------
+    SEND_WITHOUT_CAPTION: bool = True
+
+    # ------------------------------------------------------------------
+    # R55 — کپشن سفارشی فایل‌های ارسالی (پنل «🧾 کپشن فایل‌ها»)
+    # حالت: '' (خودکار از SEND_WITHOUT_CAPTION) | none | channel |
+    # fixed | random_selected | random_all — متن‌ها در جدول file_captions
+    # ------------------------------------------------------------------
+    CAPTION_MODE: str = ""
+    CAPTION_FIXED_ID: int = 0
+    CAPTION_SELECTED_IDS: list = []
+
+    # ------------------------------------------------------------------
+    # R45: آدرس عمومی API (در settings ذخیره می‌شود؛ مالک از پنل می‌گذارد)
+    # ------------------------------------------------------------------
+    API_PUBLIC_URL = ""
+
+    @property
+    def api_database_path(self) -> str:
+        """مسیر دیتابیسی که سرور API می‌خواند (پیش‌فرض: همان uploads.db)."""
+        return (os.getenv("PPMETA_API_DB") or "").strip() or self.DB_PATH
+
+    @property
+    def api_host(self) -> str:
+        return (os.getenv("PPMETA_API_HOST") or "").strip() or "127.0.0.1"
+
+    @property
+    def api_port(self) -> int:
+        raw = (os.getenv("PPMETA_API_PORT") or "").strip()
+        try:
+            return int(raw) if raw else 8099
+        except ValueError:
+            return 8099
+
+    @property
+    def api_local_url(self) -> str:
+        return f"http://127.0.0.1:{self.api_port}"
+
+    @staticmethod
+    def _normalize_api_url(raw: Any) -> str:
+        """R45: اعتبارسنجی سادهٔ آدرس API (فقط http/https، بدون فاصله)."""
+        text = str(raw or "").strip().rstrip("/")
+        if not text or any(ch.isspace() for ch in text):
+            return ""
+        if not text.startswith(("http://", "https://")):
+            return ""
+        if "://" not in text or len(text.split("://", 1)[1]) < 3:
+            return ""
+        return text
+
     def validate(self) -> None:
         # R24 (P12): آیدی‌های نامعتبر ADMIN_IDS بی‌صدا نادیده گرفته نشوند
         if self.INVALID_ADMIN_IDS:
