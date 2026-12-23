@@ -5,6 +5,8 @@
 """
 
 import logging
+import random
+import re
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -619,6 +621,28 @@ class YunaMixin:
 
         return (cinema, season_key, part_key)
 
+    @staticmethod
+    def _surprise_identity(name: Optional[str]) -> str:
+        """کلید هویت یک انیمه برای گروه‌بندی غافلگیری.
+
+        اسم نمایشی آرشیو ملاک است (مثلاً سینماییِ خامِ «Yuru Camp△ Movie»
+        نمایشش «Yuru Camp△» است و زیر همان انیمه می‌رود). اگر نگاشت
+        نمایشی نباشد، پسوندهای رایج اسم خام هم حذف می‌شوند تا
+        «X Movie» و «X Season 2» زیر «X» گروه‌بندی شوند.
+        """
+        value = " ".join(str(name or "").split())
+        value = re.sub(
+            r"[\s\-—–:]+(?:the\s+)?movie(?:\s*\d+)?(?:\s*[:\-–—.].*)?$",
+            "",
+            value,
+            flags=re.IGNORECASE,
+        )
+        value = re.sub(
+            r"[\s\-—–:]+season\s*\d*\s*$", "", value, flags=re.IGNORECASE
+        )
+        value = re.sub(r"\s*فصل\s*\d+\s*$", "", value)
+        return " ".join(value.split()).casefold()
+
     def get_random_anime_suggestion(
         self,
         exclude_name: Optional[str] = None,
@@ -628,16 +652,16 @@ class YunaMixin:
         خروجی: {"group": گروه پیشنهادی (فصل اول)، "others": [بقیه‌ی گروه‌ها]}
         یا None اگر انیمه‌ی واجد شرایطی نباشد.
 
-        قاعده‌ی سینمایی (درخواست مالک): یک سینمایی فقط وقتی می‌تواند
-        پیشنهادِ قابل‌ارسال باشد که آن انیمه هیچ اثر فصلی/سریالی
-        نداشته باشد و به آن اسم فقط یک سینمایی وجود داشته باشد
-        (انیمه‌ی تک‌سینمایی). سینماییِ انیمه‌ی فصلی یا سینمایی‌های
-        چندتاییِ بی‌فصل، پیشنهاد اصلی نمی‌شوند و آن انیمه از غافلگیری
-        کنار گذاشته می‌شود؛ در انیمه‌ی فصلی، سینمایی‌ها فقط در لیست
-        متنیِ آثار دیگر می‌آیند.
+        گروه‌بندی بر اساس هویت نمایشی انیمه است، نه اسم خام؛ چون در
+        آرشیو سینمایی‌ها گاهی اسم جدا دارند (مثلاً «Yuru Camp△ Movie»
+        کنار فصل‌های «Yuru Camp△»). قاعده‌ی سینمایی (درخواست مالک):
+        سینمایی فقط وقتی پیشنهادِ قابل‌ارسال است که آن انیمه هیچ اثر
+        فصلی/سریالی نداشته باشد و فقط یک سینمایی داشته باشد؛ سینماییِ
+        انیمه‌ی فصلی فقط در لیست متنیِ آثار دیگر می‌آید.
 
-        انیمه‌ای که exclude_name باشد (آخرین پیشنهاد) انتخاب نمی‌شود
-        مگر انیمه‌ی واجد شرایط دیگری نباشد.
+        exclude_name اسم خام آخرین پیشنهاد است؛ انیمه‌ی متناظرش آخر
+        صف می‌آید و فقط اگر گزینه‌ی واجد شرایط دیگری نباشد دوباره
+        پیشنهاد می‌شود.
         """
         active_exists = """
               AND EXISTS (
@@ -651,80 +675,102 @@ class YunaMixin:
               )
         """
         with self.connect() as connection:
-            # همه‌ی نام‌های فعال به‌صورت تصادفی؛ انیمه‌ی قبلی (exclude)
-            # آخر می‌آید تا فقط اگر گزینه‌ی دیگری نبود دوباره انتخاب شود.
             rows = connection.execute(
                 f"""
-                SELECT gl.anime_name
+                SELECT
+                    gl.share_code,
+                    gl.anime_name,
+                    gl.season_num,
+                    gl.part_num,
+                    gl.anime_type
                 FROM group_links gl
                 WHERE COALESCE(gl.status, 'active') = 'active'
                   {active_exists}
-                GROUP BY gl.anime_name
-                ORDER BY RANDOM()
                 """
             ).fetchall()
-            candidate_names = [row[0] for row in rows]
-            if exclude_name and exclude_name in candidate_names:
-                candidate_names.remove(exclude_name)
-                candidate_names.append(exclude_name)
+        if not rows:
+            return None
 
-            for name in candidate_names:
-                group_rows = connection.execute(
-                    f"""
-                    SELECT
-                        gl.share_code,
-                        gl.anime_name,
-                        gl.season_num,
-                        gl.part_num,
-                        gl.anime_type
-                    FROM group_links gl
-                    WHERE gl.anime_name = ?
-                      AND COALESCE(gl.status, 'active') = 'active'
-                        {active_exists}
-                    """,
-                    (name,),
-                ).fetchall()
+        exact_display, by_name_display = self.get_display_index()
 
-                # کدهای تکراریِ یک گروه (چند share_code برای یک کلید)
-                # در لیست آثار یکی حساب می‌شوند.
-                seen_keys = set()
-                groups: List[Dict[str, Any]] = []
-                for row in group_rows:
-                    group = dict(row)
-                    key = (
-                        group.get("season_num") or "",
-                        group.get("part_num") or "",
-                        group.get("anime_type") or "",
+        identities: Dict[str, List[Dict[str, Any]]] = {}
+        identity_by_raw_name: Dict[str, str] = {}
+        seen_global = set()
+        for row in rows:
+            group = dict(row)
+            raw_key = (
+                group.get("anime_name") or "",
+                group.get("season_num") or "",
+                group.get("part_num") or "",
+                group.get("anime_type") or "",
+            )
+            if raw_key in seen_global:
+                continue
+            seen_global.add(raw_key)
+
+            display = (
+                exact_display.get(
+                    (
+                        raw_key[0],
+                        str(raw_key[1]).strip(),
+                        str(raw_key[2]).strip(),
                     )
-                    if key in seen_keys:
-                        continue
-                    seen_keys.add(key)
-                    groups.append(group)
-                if not groups:
+                )
+                or by_name_display.get(raw_key[0])
+                or raw_key[0]
+            )
+            identity = self._surprise_identity(display)
+            identity_by_raw_name[raw_key[0]] = identity
+            identities.setdefault(identity, []).append(group)
+
+        proposals = []
+        for identity, groups in identities.items():
+            groups.sort(key=self._surprise_sort_key)
+            # یک گروهِ واحد (فصل/پارت/نوع یکسان از چند اسم خام) یکی حساب می‌شود
+            seen_keys = set()
+            deduped: List[Dict[str, Any]] = []
+            for group in groups:
+                key = (
+                    group.get("season_num") or "",
+                    group.get("part_num") or "",
+                    group.get("anime_type") or "",
+                )
+                if key in seen_keys:
                     continue
-                groups.sort(key=self._surprise_sort_key)
+                seen_keys.add(key)
+                deduped.append(group)
 
-                non_cinema = [
-                    g for g in groups if (g.get("anime_type") or "") != "سینمایی"
-                ]
-                cinemas = [
-                    g for g in groups if (g.get("anime_type") or "") == "سینمایی"
-                ]
-                if non_cinema:
-                    # انیمه‌ی فصلی/سریالی: فصل اول پیشنهاد می‌شود و
-                    # سینمایی‌هایش فقط متنی در آثار دیگر می‌مانند.
-                    primary = non_cinema[0]
-                elif len(cinemas) == 1:
-                    # انیمه‌ی تک‌سینماییِ بی‌فصل: همان سینمایی پیشنهاد می‌شود.
-                    primary = cinemas[0]
-                else:
-                    # چند سینماییِ بی‌فصل: طبق قاعده‌ی مالک پیشنهاد نمی‌شود.
-                    continue
+            non_cinema = [
+                g for g in deduped if (g.get("anime_type") or "") != "سینمایی"
+            ]
+            cinemas = [
+                g for g in deduped if (g.get("anime_type") or "") == "سینمایی"
+            ]
+            if non_cinema:
+                primary = non_cinema[0]
+            elif len(cinemas) == 1:
+                primary = cinemas[0]
+            else:
+                continue
 
-                others = [g for g in groups if g is not primary]
-                return {"group": primary, "others": others}
+            others = [g for g in deduped if g is not primary]
+            proposals.append((identity, primary, others))
 
-        return None
+        if not proposals:
+            return None
+
+        random.shuffle(proposals)
+        if exclude_name:
+            excluded_identity = identity_by_raw_name.get(
+                exclude_name
+            ) or self._surprise_identity(exclude_name)
+            for idx, (identity, _primary, _others) in enumerate(proposals):
+                if identity == excluded_identity:
+                    proposals.append(proposals.pop(idx))
+                    break
+
+        _identity, primary, others = proposals[0]
+        return {"group": primary, "others": others}
 
     # ------------------------------------------------------------------
     # پیام‌های گاه‌به‌گاه یونا: opt-in/out هر کاربر
