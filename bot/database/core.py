@@ -1,0 +1,534 @@
+"""هسته: اتصال، اسکیما و migrationها."""
+
+import json
+import logging
+import sqlite3
+from contextlib import contextmanager
+from typing import Any, Dict, List, Optional, Tuple
+
+from ..config import config
+from ..constants import (
+    ALLOWED_ONGOING_UPDATE_FIELDS,
+    ALLOWED_UPLOAD_UPDATE_FIELDS,
+)
+
+logger = logging.getLogger(__name__)
+
+class CoreMixin:
+
+    def __init__(self, path: str):
+        self.path = path
+
+    @contextmanager
+    def connect(self):
+        connection = sqlite3.connect(self.path)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        # P14: اگر نوشتن دیگری قفل را نگه داشت، تا ۵ ثانیه صبر کن
+        connection.execute("PRAGMA busy_timeout = 5000")
+        # R14: با WAL، حالت NORMAL امن است و fsync بسیار کمتری دارد
+        connection.execute("PRAGMA synchronous = NORMAL")
+
+        try:
+            yield connection
+            connection.commit()
+        finally:
+            connection.close()
+
+    def init(self) -> None:
+        with self.connect() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS uploads (
+                    session_id TEXT PRIMARY KEY,
+                    anime_name TEXT NOT NULL,
+                    season_num TEXT,
+                    part_num TEXT,
+                    episode_range TEXT NOT NULL,
+                    quality TEXT NOT NULL,
+                    channel_msg_range TEXT NOT NULL,
+                    admin_id INTEGER NOT NULL,
+                    status TEXT DEFAULT 'active',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id INTEGER PRIMARY KEY,
+                    username TEXT,
+                    first_name TEXT,
+                    last_name TEXT,
+                    first_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_activity TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS downloads (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    downloaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (session_id)
+                        REFERENCES uploads(session_id)
+                        ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS reports (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    report_text TEXT,
+                    status TEXT DEFAULT 'pending',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (session_id)
+                        REFERENCES uploads(session_id)
+                        ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS ongoing_animes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    anime_name TEXT NOT NULL,
+                    season_num TEXT,
+                    part_num TEXT,
+                    status TEXT DEFAULT 'active',
+                    admin_id INTEGER NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS posts (
+                    post_id TEXT PRIMARY KEY,
+                    post_name TEXT NOT NULL,
+                    admin_id INTEGER NOT NULL,
+                    status TEXT DEFAULT 'active',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS post_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    post_id TEXT NOT NULL,
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    message_order INTEGER NOT NULL,
+                    FOREIGN KEY (post_id)
+                        REFERENCES posts(post_id)
+                        ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS post_deliveries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    post_id TEXT NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    delivered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (post_id)
+                        REFERENCES posts(post_id)
+                        ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS custom_databases (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    chat_id TEXT NOT NULL,
+                    created_by INTEGER,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS anime_extra_names (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope TEXT NOT NULL DEFAULT 'anime',
+                    anime_name TEXT NOT NULL DEFAULT '',
+                    season_num TEXT NOT NULL DEFAULT '',
+                    part_num TEXT NOT NULL DEFAULT '',
+                    session_id TEXT NOT NULL DEFAULT '',
+                    extra_name TEXT NOT NULL COLLATE NOCASE,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(
+                        scope, anime_name, season_num,
+                        part_num, session_id, extra_name
+                    )
+                );
+
+                CREATE TABLE IF NOT EXISTS anime_display_names (
+                    anime_name TEXT NOT NULL,
+                    season_num TEXT NOT NULL DEFAULT '',
+                    part_num TEXT NOT NULL DEFAULT '',
+                    display_name TEXT NOT NULL,
+                    PRIMARY KEY (anime_name, season_num, part_num)
+                );
+
+                CREATE TABLE IF NOT EXISTS link_display_names (
+                    session_id TEXT PRIMARY KEY
+                        REFERENCES uploads(session_id)
+                        ON DELETE CASCADE,
+                    display_name TEXT NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS season_summaries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    anime_name TEXT NOT NULL,
+                    season_num TEXT NOT NULL DEFAULT '',
+                    part_num TEXT NOT NULL DEFAULT '',
+                    summary_text TEXT NOT NULL DEFAULT '',
+                    photo_file_id TEXT,
+                    photo_chat_id TEXT,
+                    photo_msg_id INTEGER,
+                    created_by INTEGER,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(anime_name, season_num, part_num)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_downloads_session
+                    ON downloads(session_id);
+
+                CREATE INDEX IF NOT EXISTS idx_reports_session
+                    ON reports(session_id);
+
+                CREATE INDEX IF NOT EXISTS idx_reports_status
+                    ON reports(status);
+
+                CREATE INDEX IF NOT EXISTS idx_ongoing_status
+                    ON ongoing_animes(status);
+
+                CREATE INDEX IF NOT EXISTS idx_post_messages_post
+                    ON post_messages(post_id);
+
+                -- R26: لینک پایدار هر فصل/پارت/سینمایی/OVA (پنل کاربر)
+                CREATE TABLE IF NOT EXISTS group_links (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    anime_name TEXT NOT NULL,
+                    season_num TEXT NOT NULL DEFAULT '',
+                    part_num TEXT NOT NULL DEFAULT '',
+                    anime_type TEXT NOT NULL DEFAULT '',
+                    share_code TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE (anime_name, season_num, part_num, anime_type)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_group_links_code
+                    ON group_links(share_code);
+
+                -- فاز ب: پنل یونا (علاقه‌مندی، درخواست، پشتیبانی، پیام گاه‌به‌گاه)
+                CREATE TABLE IF NOT EXISTS user_favorites (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    anime_name TEXT NOT NULL,
+                    season_num TEXT NOT NULL DEFAULT '',
+                    part_num TEXT NOT NULL DEFAULT '',
+                    anime_type TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(
+                        user_id, anime_name, season_num,
+                        part_num, anime_type
+                    )
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_favorites_user
+                    ON user_favorites(user_id);
+
+                CREATE TABLE IF NOT EXISTS anime_requests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    username TEXT,
+                    anime_name TEXT NOT NULL,
+                    note TEXT,
+                    status TEXT DEFAULT 'pending',
+                    share_code TEXT,
+                    handled_by INTEGER,
+                    handled_by_name TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    handled_at TIMESTAMP
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_requests_status
+                    ON anime_requests(status);
+
+                CREATE INDEX IF NOT EXISTS idx_requests_user
+                    ON anime_requests(user_id);
+
+                CREATE TABLE IF NOT EXISTS support_tickets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    username TEXT,
+                    text TEXT NOT NULL,
+                    status TEXT DEFAULT 'open',
+                    reply_text TEXT,
+                    replied_by INTEGER,
+                    replied_by_name TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    replied_at TIMESTAMP
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_tickets_status
+                    ON support_tickets(status);
+
+                CREATE INDEX IF NOT EXISTS idx_tickets_user
+                    ON support_tickets(user_id);
+
+                CREATE TABLE IF NOT EXISTS yuna_proactive_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'tip',
+                    sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_proactive_user
+                    ON yuna_proactive_log(user_id, sent_at);
+
+                """
+            )
+
+            # R14: WAL — خواندن‌ها پشت نوشتن‌ها قفل نمی‌شوند و
+            # هزینهٔ fsync هر تراکنش نوشتن به‌شدت کاهش می‌یابد.
+            connection.execute("PRAGMA journal_mode = WAL")
+
+            migrations = (
+                "ALTER TABLE uploads ADD COLUMN season_num TEXT",
+                "ALTER TABLE uploads ADD COLUMN part_num TEXT",
+                (
+                    "ALTER TABLE uploads "
+                    "ADD COLUMN is_ongoing INTEGER DEFAULT 0"
+                ),
+                (
+                    "ALTER TABLE uploads "
+                    "ADD COLUMN ongoing_anime_id INTEGER"
+                ),
+                (
+                    "ALTER TABLE uploads "
+                    "ADD COLUMN anime_type TEXT DEFAULT ''"
+                ),
+                (
+                    "ALTER TABLE uploads "
+                    "ADD COLUMN channel_chat_id TEXT"
+                ),
+                (
+                    "ALTER TABLE uploads "
+                    "ADD COLUMN airing_status TEXT"
+                ),
+                (
+                    "ALTER TABLE uploads "
+                    "ADD COLUMN is_finished INTEGER DEFAULT 0"
+                ),
+                (
+                    "ALTER TABLE uploads "
+                    "ADD COLUMN is_bluray INTEGER DEFAULT 0"
+                ),
+                # R33: عکس خلاصه از کانال (جایگزین پایدار file_id)
+                (
+                    "ALTER TABLE season_summaries "
+                    "ADD COLUMN photo_chat_id TEXT"
+                ),
+                (
+                    "ALTER TABLE season_summaries "
+                    "ADD COLUMN photo_msg_id INTEGER"
+                ),
+                # فاز ب: پنل یونا — opt-out پیام گاه‌به‌گاه + معرفی یک‌باره‌ی پنل
+                (
+                    "ALTER TABLE users "
+                    "ADD COLUMN yuna_proactive INTEGER DEFAULT 1"
+                ),
+                (
+                    "ALTER TABLE users "
+                    "ADD COLUMN yuna_intro_sent INTEGER DEFAULT 0"
+                ),
+            )
+
+            for migration in migrations:
+                try:
+                    connection.execute(migration)
+                except sqlite3.OperationalError as exc:
+                    # P8: فقط «ستون تکراری» بی‌ضرر است؛ بقیه خطاها لاگ شوند.
+                    if "duplicate column" not in str(exc).lower():
+                        logger.warning(
+                            "مهاجرت %s ناموفق بود: %s", migration, exc
+                        )
+
+            # R14: ایندکس‌های سرعت — عمداً *بعد از* مهاجرت ALTER ستون‌ها
+            # تا روی دیتابیس‌های قدیمی (بدون season_num و ...) هم init
+            # شکست نخورد.
+            connection.executescript(
+                """
+                CREATE INDEX IF NOT EXISTS idx_uploads_name_season_part
+                    ON uploads(anime_name, season_num, part_num);
+
+                CREATE INDEX IF NOT EXISTS idx_uploads_status
+                    ON uploads(status);
+
+                CREATE INDEX IF NOT EXISTS idx_uploads_created
+                    ON uploads(created_at);
+
+                CREATE INDEX IF NOT EXISTS idx_downloads_user
+                    ON downloads(user_id);
+
+                CREATE INDEX IF NOT EXISTS idx_downloads_date
+                    ON downloads(downloaded_at);
+
+                CREATE INDEX IF NOT EXISTS idx_summaries_name
+                    ON season_summaries(anime_name);
+
+                CREATE INDEX IF NOT EXISTS idx_display_names_name
+                    ON anime_display_names(anime_name);
+                """
+            )
+
+            # --- R12-1: مهاجرت جدول نام ظاهری به سطح (نام، فصل، پارت) ---
+            # ردیف‌های قدیمی (به‌ازای کل نام واقعی) با season='' و part=''
+            # نگه داشته می‌شوند = «برچسب پیش‌فرض کل نام» ⇒ گروه‌بندی
+            # فعلی بلافاصله بعد از مهاجرت دقیقاً مثل قبل می‌ماند.
+            cols = [
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(anime_display_names)"
+                ).fetchall()
+            ]
+            if cols and "season_num" not in cols:
+                connection.execute(
+                    "ALTER TABLE anime_display_names "
+                    "RENAME TO anime_display_names_old"
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE anime_display_names (
+                        anime_name TEXT NOT NULL,
+                        season_num TEXT NOT NULL DEFAULT '',
+                        part_num TEXT NOT NULL DEFAULT '',
+                        display_name TEXT NOT NULL,
+                        PRIMARY KEY (anime_name, season_num, part_num)
+                    )
+                    """
+                )
+                connection.execute(
+                    "INSERT INTO anime_display_names "
+                    "    (anime_name, season_num, part_num, display_name) "
+                    "SELECT anime_name, '', '', display_name "
+                    "FROM anime_display_names_old"
+                )
+                connection.execute(
+                    "DROP TABLE anime_display_names_old"
+                )
+
+            # --- B14: افزودن part_num به جدول خلاصه داستان ---
+            # خلاصهٔ هر (نام، فصل، پارت) جدا ثبت می‌شود. ردیف‌های قدیمی
+            # با part_num='' نگه داشته می‌شوند = «خلاصهٔ اشتراکی فصل» و
+            # تا وقتی خلاصهٔ پارت‌مشخص ثبت نشود، به‌عنوان fallback برای
+            # همهٔ پارت‌ها نمایش داده می‌شوند. idها حفظ می‌شوند ⇒ لینک‌های
+            # اشتراک‌گذاری sm<id> نمی‌شکنند (شرط R4).
+            cols = [
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(season_summaries)"
+                ).fetchall()
+            ]
+            if cols and "part_num" not in cols:
+                connection.execute(
+                    "ALTER TABLE season_summaries "
+                    "RENAME TO season_summaries_old"
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE season_summaries (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        anime_name TEXT NOT NULL,
+                        season_num TEXT NOT NULL DEFAULT '',
+                        part_num TEXT NOT NULL DEFAULT '',
+                        summary_text TEXT NOT NULL DEFAULT '',
+                        photo_file_id TEXT,
+                        created_by INTEGER,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        UNIQUE(anime_name, season_num, part_num)
+                    )
+                    """
+                )
+                connection.execute(
+                    "INSERT INTO season_summaries "
+                    "    (id, anime_name, season_num, part_num, "
+                    "     summary_text, photo_file_id, created_by, "
+                    "     created_at, updated_at) "
+                    "SELECT id, anime_name, season_num, '', "
+                    "       summary_text, photo_file_id, created_by, "
+                    "       created_at, updated_at "
+                    "FROM season_summaries_old"
+                )
+                connection.execute(
+                    "DROP TABLE season_summaries_old"
+                )
+
+            # --- مهاجرت داده: نام کیفیت x256 → x265 (idempotent) ---
+            connection.execute(
+                "UPDATE uploads SET quality = '720p x265' "
+                "WHERE quality = '720p x256'"
+            )
+            connection.execute(
+                "UPDATE uploads SET quality = '1080p x265' "
+                "WHERE quality = '1080p x256'"
+            )
+
+            # --- مهاجرت داده: پر کردن airing_status از روی کانال ---
+            # قانون: نام دیتابیس حاوی «درحال» ⇒ درحال پخش؛
+            # بقیه (اتمام پخش/سینمایی) ⇒ اتمام پخش
+            for db_entry in config.DATABASES:
+                status = (
+                    "درحال پخش"
+                    if "درحال" in db_entry["name"]
+                    else "اتمام پخش"
+                )
+                connection.execute(
+                    """
+                    UPDATE uploads
+                    SET airing_status = ?
+                    WHERE COALESCE(channel_chat_id, '') = ?
+                      AND COALESCE(airing_status, '') = ''
+                    """,
+                    (status, str(db_entry["chat_id"])),
+                )
+
+            # ردیف‌های بدون کانال مشخص ⇒ پیش‌فرض اولین دیتابیس env
+            if config.DATABASES:
+                default_entry = config.DATABASES[0]
+                default_status = (
+                    "درحال پخش"
+                    if "درحال" in default_entry["name"]
+                    else "اتمام پخش"
+                )
+                connection.execute(
+                    """
+                    UPDATE uploads
+                    SET airing_status = ?
+                    WHERE COALESCE(channel_chat_id, '') = ''
+                      AND COALESCE(airing_status, '') = ''
+                    """,
+                    (default_status,),
+                )
+
+            # باقی‌مانده (کانال ناشناخته) ⇒ اتمام پخش
+            connection.execute(
+                "UPDATE uploads SET airing_status = 'اتمام پخش' "
+                "WHERE COALESCE(airing_status, '') = ''"
+            )
+
+            # --- فاز ۱ / R3: انتقال یک‌باره env به settings (فقط کلیدهای غایب) ---
+            self._import_env_settings(connection)
+
+            # --- بارگذاری settings (دیتابیس) روی config؛ دیتابیس برنده است ---
+            self._load_settings(connection)
+
+        logger.info("دیتابیس بررسی و آماده شد.")
+
+    def wal_checkpoint(self) -> None:
+        """R14: محتوای فایل جانبی WAL را به فایل اصلی دیتابیس منتقل کن.
+
+        قبل از بک‌آپِ کپی-خام فراخوانی شود تا کپی کامل باشد.
+        """
+        try:
+            with self.connect() as connection:
+                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error as exc:
+            logger.warning("wal_checkpoint ناموفق بود: %s", exc)
