@@ -107,7 +107,12 @@ def _short_title(row: Dict[str, Any], limit: int = 32) -> str:
 # کیبوردها (سازنده‌های خالص — بدون تماس با تلگرام)
 # ---------------------------------------------------------------------------
 def home_keyboard(proactive_enabled: bool) -> InlineKeyboardMarkup:
-    """چیدمان دوتایی: دکمه‌های مرتبط کنار هم (درخواست+پشتیبانی = تماس با تیم)."""
+    """چیدمان دوتایی: دکمه‌های مرتبط کنار هم.
+
+    ردیف‌ها: کتابخانه‌ی من (تاریخچه+علاقه‌مندی‌ها)، گرفتن انیمه
+    (درخواست+غافلگیری)، و ارتباط با یونا/تیم (پشتیبانی سبز کنار
+    کلید پیام گاه‌به‌گاه یونا — درخواست مالک).
+    """
     pro_label = (
         "🔔 پیام یونا: روشن" if proactive_enabled else "🔕 پیام یونا: خاموش"
     )
@@ -119,10 +124,10 @@ def home_keyboard(proactive_enabled: bool) -> InlineKeyboardMarkup:
             ],
             [
                 ib("📥 درخواست انیمه", callback_data="yuna:req", style="primary"),
-                ib("🛟 پشتیبانی", callback_data="yuna:sup", style="primary"),
+                ib("🎲 یه انیمه انتخاب کن", callback_data="yuna:surprise", style="primary"),
             ],
             [
-                ib("🎲 یه انیمه انتخاب کن", callback_data="yuna:surprise", style="primary"),
+                ib("🛟 پشتیبانی", callback_data="yuna:sup", style="success"),  # سبز
                 ib(pro_label, callback_data="yuna:pro"),
             ],
             [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
@@ -202,14 +207,33 @@ def favorites_keyboard(
     return InlineKeyboardMarkup(rows)
 
 
-def surprise_keyboard() -> InlineKeyboardMarkup:
+def surprise_keyboard(sent: bool = False) -> InlineKeyboardMarkup:
+    """کیبورد غافلگیری در دو حالت.
+
+    قبل از ارسال (sent=False): «بفرستش» هست و انیمه فقط پیشنهاد شده —
+    ارسال واقعی فقط وقتی است که کاربر همین دکمه را بزند (درخواست مالک).
+    بعد از ارسال: دکمه‌ی ارسال حذف می‌شود تا دوباره فرستاده نشود.
+    """
+    if sent:
+        return InlineKeyboardMarkup(
+            [
+                [
+                    ib("🎲 یکی دیگه", callback_data="yuna:surprise", style="primary"),
+                    ib("🌿 پنل یونا", callback_data="yuna:home"),
+                ],
+                [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
+            ]
+        )
     return InlineKeyboardMarkup(
         [
             [
+                ib("📤 بفرستش", callback_data="yuna:surprise_send", style="success"),
                 ib("🎲 یکی دیگه", callback_data="yuna:surprise", style="primary"),
-                ib("🌿 پنل یونا", callback_data="yuna:home"),
             ],
-            [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
+            [
+                ib("🌿 پنل یونا", callback_data="yuna:home"),
+                ib("❌ بستن پنل", callback_data="yuna:close", style="danger"),
+            ],
         ]
     )
 
@@ -287,6 +311,13 @@ def surprise_text(
         lines += [f"• {_title(row)}" for row in shown]
         if len(others) > len(shown):
             lines.append(f"… و {len(others) - len(shown)} اثر دیگه هم هست")
+    elif (group.get("anime_type") or "") == "سینمایی":
+        # انیمه‌ی تک‌سینماییِ بی‌فصل: «فصل» گفتن درست نیست.
+        lines.append("")
+        lines.append(
+            pick_text("surprise_only_movie", context)
+            or "فعلاً فقط همین سینمایی رو داریم 🎬"
+        )
     else:
         lines.append("")
         lines.append(pick_text("surprise_only", context))
@@ -635,7 +666,7 @@ async def handle_yuna_callback(
         )
         return
 
-    # --- غافلگیری: یک انیمه‌ی تصادفی، همیشه با پیشنهاد فصل اولش ---
+    # --- غافلگیری: فقط پیشنهاد (ارسال با دکمه‌ی «بفرستش» است) ---
     if data == "yuna:surprise":
         await query.answer()
         suggestion = db.get_random_anime_suggestion(
@@ -654,13 +685,34 @@ async def handle_yuna_callback(
         state["last_surprise_name"] = group.get("anime_name")
         state["last_surprise_code"] = group.get("share_code")
         _set_state(context, state)
+        # درخواست مالک: زدن «یه انیمه انتخاب کن» درجا انیمه را نمی‌فرستد؛
+        # فقط پیشنهاد را نشان می‌دهد و ارسال با دکمه‌ی «بفرستش» است.
         await _show(
             update,
             context,
             surprise_text(group, suggestion["others"], context),
             surprise_keyboard(),
         )
-        await deliver_group_panel(update, context, group.get("share_code") or "")
+        return
+
+    # --- غافلگیری: ارسال پیشنهاد فعلی با دکمه‌ی «بفرستش» ---
+    if data == "yuna:surprise_send":
+        share_code = state.get("last_surprise_code") or ""
+        if not share_code:
+            await query.answer(
+                "اول 🎲 یه انیمه انتخاب کن، بعد بفرستش 🌿",
+                show_alert=True,
+            )
+            return
+        await query.answer("📤 در حال ارسال…")
+        await deliver_group_panel(update, context, share_code)
+        # دکمه‌ی ارسال حذف می‌شود تا با یک کیبورد کهنه دوباره ارسال نشود.
+        try:
+            await query.edit_message_reply_markup(
+                reply_markup=surprise_keyboard(sent=True)
+            )
+        except TelegramError as err:
+            logger.info("حذف دکمه‌ی ارسال غافلگیری ممکن نشد: %s", err)
         return
 
     # --- پیام‌های گاه‌به‌گاه روشن/خاموش ---

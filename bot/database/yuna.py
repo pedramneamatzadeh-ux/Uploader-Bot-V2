@@ -322,8 +322,18 @@ class YunaMixin:
         """یک انیمه‌ی تصادفی از آرشیو + گروه «اول» آن و بقیه‌ی آثارش.
 
         خروجی: {"group": گروه پیشنهادی (فصل اول)، "others": [بقیه‌ی گروه‌ها]}
-        یا None اگر انیمه‌ی فعالی نباشد. انیمه‌ای که exclude_name باشد
-        (آخرین پیشنهاد) انتخاب نمی‌شود مگر تنها انیمه‌ی آرشیو باشد.
+        یا None اگر انیمه‌ی واجد شرایطی نباشد.
+
+        قاعده‌ی سینمایی (درخواست مالک): یک سینمایی فقط وقتی می‌تواند
+        پیشنهادِ قابل‌ارسال باشد که آن انیمه هیچ اثر فصلی/سریالی
+        نداشته باشد و به آن اسم فقط یک سینمایی وجود داشته باشد
+        (انیمه‌ی تک‌سینمایی). سینماییِ انیمه‌ی فصلی یا سینمایی‌های
+        چندتاییِ بی‌فصل، پیشنهاد اصلی نمی‌شوند و آن انیمه از غافلگیری
+        کنار گذاشته می‌شود؛ در انیمه‌ی فصلی، سینمایی‌ها فقط در لیست
+        متنیِ آثار دیگر می‌آیند.
+
+        انیمه‌ای که exclude_name باشد (آخرین پیشنهاد) انتخاب نمی‌شود
+        مگر انیمه‌ی واجد شرایط دیگری نباشد.
         """
         active_exists = """
               AND EXISTS (
@@ -337,46 +347,80 @@ class YunaMixin:
               )
         """
         with self.connect() as connection:
-            def _pick_name(exclude: Optional[str]) -> Optional[str]:
-                sql = f"""
-                    SELECT gl.anime_name
-                    FROM group_links gl
-                    WHERE COALESCE(gl.status, 'active') = 'active'
-                      {active_exists}
-                """
-                params: List[Any] = []
-                if exclude:
-                    sql += " AND gl.anime_name != ?"
-                    params.append(exclude)
-                sql += " GROUP BY gl.anime_name ORDER BY RANDOM() LIMIT 1"
-                row = connection.execute(sql, params).fetchone()
-                return row[0] if row else None
-
-            name = _pick_name(exclude_name) or _pick_name(None)
-            if not name:
-                return None
-
+            # همه‌ی نام‌های فعال به‌صورت تصادفی؛ انیمه‌ی قبلی (exclude)
+            # آخر می‌آید تا فقط اگر گزینه‌ی دیگری نبود دوباره انتخاب شود.
             rows = connection.execute(
                 f"""
-                SELECT
-                    gl.share_code,
-                    gl.anime_name,
-                    gl.season_num,
-                    gl.part_num,
-                    gl.anime_type
+                SELECT gl.anime_name
                 FROM group_links gl
-                WHERE gl.anime_name = ?
-                  AND COALESCE(gl.status, 'active') = 'active'
-                    {active_exists}
-                """,
-                (name,),
+                WHERE COALESCE(gl.status, 'active') = 'active'
+                  {active_exists}
+                GROUP BY gl.anime_name
+                ORDER BY RANDOM()
+                """
             ).fetchall()
+            candidate_names = [row[0] for row in rows]
+            if exclude_name and exclude_name in candidate_names:
+                candidate_names.remove(exclude_name)
+                candidate_names.append(exclude_name)
 
-        groups = [dict(row) for row in rows]
-        if not groups:
-            return None
-        groups.sort(key=self._surprise_sort_key)
-        return {"group": groups[0], "others": groups[1:]}
+            for name in candidate_names:
+                group_rows = connection.execute(
+                    f"""
+                    SELECT
+                        gl.share_code,
+                        gl.anime_name,
+                        gl.season_num,
+                        gl.part_num,
+                        gl.anime_type
+                    FROM group_links gl
+                    WHERE gl.anime_name = ?
+                      AND COALESCE(gl.status, 'active') = 'active'
+                        {active_exists}
+                    """,
+                    (name,),
+                ).fetchall()
+
+                # کدهای تکراریِ یک گروه (چند share_code برای یک کلید)
+                # در لیست آثار یکی حساب می‌شوند.
+                seen_keys = set()
+                groups: List[Dict[str, Any]] = []
+                for row in group_rows:
+                    group = dict(row)
+                    key = (
+                        group.get("season_num") or "",
+                        group.get("part_num") or "",
+                        group.get("anime_type") or "",
+                    )
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    groups.append(group)
+                if not groups:
+                    continue
+                groups.sort(key=self._surprise_sort_key)
+
+                non_cinema = [
+                    g for g in groups if (g.get("anime_type") or "") != "سینمایی"
+                ]
+                cinemas = [
+                    g for g in groups if (g.get("anime_type") or "") == "سینمایی"
+                ]
+                if non_cinema:
+                    # انیمه‌ی فصلی/سریالی: فصل اول پیشنهاد می‌شود و
+                    # سینمایی‌هایش فقط متنی در آثار دیگر می‌مانند.
+                    primary = non_cinema[0]
+                elif len(cinemas) == 1:
+                    # انیمه‌ی تک‌سینماییِ بی‌فصل: همان سینمایی پیشنهاد می‌شود.
+                    primary = cinemas[0]
+                else:
+                    # چند سینماییِ بی‌فصل: طبق قاعده‌ی مالک پیشنهاد نمی‌شود.
+                    continue
+
+                others = [g for g in groups if g is not primary]
+                return {"group": primary, "others": others}
+
+        return None
 
     # ------------------------------------------------------------------
     # پیام‌های گاه‌به‌گاه یونا: opt-in/out هر کاربر
