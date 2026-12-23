@@ -13,6 +13,7 @@ from .constants import (
     OTHER_SEASONS,
     QUALITY_ROWS,
     SETTINGS_BUTTON,
+    YUNA_BUTTON,
     format_quality,  # R52
 )
 
@@ -53,7 +54,7 @@ def ib(
 
 MAIN_MENU_ROWS = [
     ["آپلود", "مدیریت فایل‌ها", "آمار"],
-    ["انیمه‌های درحال پخش"],
+    ["انیمه‌های درحال پخش", YUNA_BUTTON],  # فاز ب۳: بخش ادمین یونا (به‌جای صفحه بعد)
     ["📢 پیام همگانی", "📝 پست‌ها"],
     ["💾 بک‌آپ"],
 ]

@@ -19,7 +19,7 @@ from typing import Dict, Optional
 from telegram import Update
 from telegram.ext import ContextTypes, ConversationHandler
 
-from ..constants import SETTINGS_BUTTON
+from ..constants import SETTINGS_BUTTON, YUNA_BUTTON
 from ..constants import Msg
 from ..utils import PANEL_MSG_KEY
 
@@ -35,6 +35,7 @@ PANEL_BUTTONS = (
     "📢 پیام همگانی",
     "📝 پست‌ها",
     SETTINGS_BUTTON,
+    YUNA_BUTTON,  # فاز ب۳: بخش ادمین یونا هم پنل است و بقیه را می‌بندد
 )
 
 PANEL_BUTTONS_PATTERN = (
@@ -135,6 +136,17 @@ async def panel_gate(
             pass
 
     close_panels_for(context, chat.id, user.id)
+
+    # فاز ب۳: پرامپت‌های متنی معلق یونا (ثبت درخواست کاربر / لینکِ
+    # درخواستِ ادمین) با بازشدن هر پنل لغو می‌شوند تا متن بعدی کاربر
+    # اشتباهی به پرامپت قدیمی نرسد. کلیدها با yuna_panel/yuna_admin مشترک‌اند.
+    try:
+        context.user_data.pop("yuna_admin_pending", None)
+        panel_state = context.user_data.get("yuna_panel")
+        if isinstance(panel_state, dict):
+            panel_state.pop("req_pending", None)
+    except (AttributeError, TypeError):
+        pass
 
 
 async def stale_callback_answer(

@@ -10,6 +10,14 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 MAX_FAVORITES = 25
+# فاز ب۳: سقف درخواست‌های باز هر کاربر (ضد اسپم — تصمیم طراحی ۴.۳)
+MAX_OPEN_REQUESTS = 3
+
+# وضعیت‌های درخواست انیمه (درخواست کاربر): pending=در بررسی،
+# done=آماده شد، rejected=این بار نشد
+REQUEST_PENDING = "pending"
+REQUEST_DONE = "done"
+REQUEST_REJECTED = "rejected"
 
 
 class YunaMixin:
@@ -245,6 +253,168 @@ class YunaMixin:
             cursor = connection.execute(
                 "DELETE FROM user_favorites WHERE id = ? AND user_id = ?",
                 (favorite_id, user_id),
+            )
+        return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # درخواست انیمه 📥 (فاز ب۳): ثبت کاربر + پنل ادمین
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _request_key(anime_name: str) -> str:
+        """کلید مقایسه‌ی نام درخواست: فاصله‌های اضافی و بزرگی حروف نادیده."""
+        return " ".join(str(anime_name or "").split()).casefold()
+
+    def create_anime_request(
+        self,
+        user_id: int,
+        username: Optional[str],
+        anime_name: str,
+        note: Optional[str] = None,
+    ) -> tuple:
+        """ثبت درخواست تازه؛ خروجی ("created"|"duplicate"|"full"|"invalid", row|None).
+
+        «duplicate» یعنی همین کاربر درخواستِ باز با همین نام دارد؛
+        «full» یعنی سقف درخواست باز (۳) پر است.
+        """
+        name = " ".join(str(anime_name or "").split())[:200]
+        clean_note = (" ".join(str(note or "").split())[:300]) or None
+        if not name:
+            return "invalid", None
+        key = self._request_key(name)
+        with self.connect() as connection:
+            open_rows = connection.execute(
+                """
+                SELECT anime_name FROM anime_requests
+                WHERE user_id = ? AND status = ?
+                """,
+                (user_id, REQUEST_PENDING),
+            ).fetchall()
+            if any(self._request_key(row[0]) == key for row in open_rows):
+                return "duplicate", None
+            if len(open_rows) >= MAX_OPEN_REQUESTS:
+                return "full", None
+            cursor = connection.execute(
+                """
+                INSERT INTO anime_requests
+                    (user_id, username, anime_name, note, status)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (user_id, username, name, clean_note, REQUEST_PENDING),
+            )
+            request_id = cursor.lastrowid
+            row = connection.execute(
+                "SELECT * FROM anime_requests WHERE id = ?", (request_id,)
+            ).fetchone()
+        return "created", dict(row) if row else None
+
+    @staticmethod
+    def _request_status_sql(status: Optional[str]) -> tuple:
+        if status in (REQUEST_PENDING, REQUEST_DONE, REQUEST_REJECTED):
+            return " AND status = ?", [status]
+        return "", []
+
+    def get_user_anime_requests(
+        self, user_id: int, limit: int = 4, offset: int = 0
+    ) -> List[Dict[str, Any]]:
+        """درخواست‌های یک کاربر: بازها اول، بعد تازه‌ترین‌ها."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM anime_requests
+                WHERE user_id = ?
+                ORDER BY (status = ?) DESC, id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (user_id, REQUEST_PENDING, limit, offset),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_user_anime_requests(self, user_id: int) -> int:
+        with self.connect() as connection:
+            return connection.execute(
+                "SELECT COUNT(*) FROM anime_requests WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()[0]
+
+    def get_anime_request(self, request_id: int) -> Optional[Dict[str, Any]]:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM anime_requests WHERE id = ?", (request_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_anime_requests(
+        self,
+        status: Optional[str] = None,
+        limit: int = 5,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """فهرست ادمین. فیلتر «pending» از قدیمی‌ترین (صف رسیدگی) شروع می‌شود."""
+        status_sql, params = self._request_status_sql(status)
+        order = (
+            "ORDER BY (status = ?) DESC, id DESC" if not status_sql
+            else "ORDER BY id ASC" if status == REQUEST_PENDING
+            else "ORDER BY id DESC"
+        )
+        order_params = [REQUEST_PENDING] if not status_sql else []
+        with self.connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT * FROM anime_requests
+                WHERE 1 = 1 {status_sql}
+                {order}
+                LIMIT ? OFFSET ?
+                """,
+                (*params, *order_params, limit, offset) if not status_sql
+                else (*params, limit, offset),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_anime_requests(self, status: Optional[str] = None) -> int:
+        status_sql, params = self._request_status_sql(status)
+        with self.connect() as connection:
+            return connection.execute(
+                f"SELECT COUNT(*) FROM anime_requests WHERE 1 = 1 {status_sql}",
+                params,
+            ).fetchone()[0]
+
+    def set_anime_request_status(
+        self,
+        request_id: int,
+        status: str,
+        handled_by: Optional[int] = None,
+        handled_by_name: Optional[str] = None,
+        share_code: Optional[str] = None,
+    ) -> bool:
+        """تغییر وضعیت فقط از حالت pending؛ False یعنی قبلاً رسیدگی شده/نبوده."""
+        if status not in (REQUEST_DONE, REQUEST_REJECTED, REQUEST_PENDING):
+            return False
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE anime_requests
+                SET status = ?,
+                    share_code = ?,
+                    handled_by = ?,
+                    handled_by_name = ?,
+                    handled_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status = ?
+                """,
+                (
+                    status,
+                    share_code,
+                    handled_by,
+                    handled_by_name,
+                    request_id,
+                    REQUEST_PENDING,
+                ),
+            )
+        return cursor.rowcount > 0
+
+    def delete_anime_request(self, request_id: int) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM anime_requests WHERE id = ?", (request_id,)
             )
         return cursor.rowcount > 0
 

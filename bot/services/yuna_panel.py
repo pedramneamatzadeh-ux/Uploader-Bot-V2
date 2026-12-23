@@ -11,12 +11,14 @@
 
 import logging
 import os
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from telegram import InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
+from ..config import config
 from ..constants import Msg, format_quality  # R52: نمایش بریسی کیفیت
 from ..database import db
 from ..keyboards import ib
@@ -29,6 +31,9 @@ logger = logging.getLogger(__name__)
 PANEL_KEY = "yuna_panel"
 HISTORY_PAGE_SIZE = 4
 FAVORITES_PAGE_SIZE = 4
+REQUEST_PAGE_SIZE = 4
+# فاز ب۳: عمر پرامپت ثبت درخواست (ثانیه) — بعدش متن‌های کاربر آزادند
+REQ_PENDING_TTL = 300
 
 _PROJECT_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -324,6 +329,73 @@ def surprise_text(
     return _fit("\n".join(lines))
 
 
+def request_home_keyboard() -> InlineKeyboardMarkup:
+    """صفحه‌ی آغاز درخواست انیمه: ثبت تازه یا درخواست‌های من."""
+    return InlineKeyboardMarkup(
+        [
+            [
+                ib("📥 ثبت درخواست تازه", callback_data="yuna:req_new", style="primary"),
+                ib("🗂️ درخواست‌های من", callback_data="yuna:reqs:0", style="primary"),
+            ],
+            *_back_rows(),
+        ]
+    )
+
+
+def request_prompt_keyboard(with_skip: bool) -> InlineKeyboardMarkup:
+    """کیبورد پرامپت‌های ثبت درخواست (نام / یادداشت)."""
+    if with_skip:
+        return InlineKeyboardMarkup(
+            [
+                [
+                    ib("⏭️ بدون توضیح", callback_data="yuna:req_skip", style="primary"),
+                    ib("❌ لغو", callback_data="yuna:req_cancel", style="danger"),
+                ]
+            ]
+        )
+    return InlineKeyboardMarkup(
+        [[ib("❌ لغو درخواست", callback_data="yuna:req_cancel", style="danger")]]
+    )
+
+
+def my_requests_keyboard(page: int, total_pages: int) -> InlineKeyboardMarkup:
+    rows = []
+    rows += _nav_rows(page, total_pages, "yuna:reqs")
+    rows.append(
+        [
+            ib("📥 درخواست تازه", callback_data="yuna:req_new", style="primary"),
+            ib("🌿 پنل یونا", callback_data="yuna:home"),
+        ]
+    )
+    rows.append([ib("❌ بستن پنل", callback_data="yuna:close", style="danger")])
+    return InlineKeyboardMarkup(rows)
+
+
+def my_requests_text(
+    rows: List[Dict[str, Any]],
+    page: int,
+    total_pages: int,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> str:
+    if not rows:
+        return pick_text("request_empty", context) or "📥 هنوز درخواستی ثبت نکردی."
+    labels = {
+        "pending": "⏳ در بررسی",
+        "done": "✅ آماده شد",
+        "rejected": "❌ این بار نشد",
+    }
+    lines = ["🗂️ درخواست‌های من", ""]
+    for row in rows:
+        status = str(row.get("status") or "pending")
+        lines.append(f"{labels.get(status, status)} • 🎬 «{row.get('anime_name') or ''}»")
+        if row.get("note"):
+            lines.append(f"📝 {row.get('note')}")
+        lines.append(f"🕐 {fmt_tehran(row.get('created_at'))}")
+    if total_pages > 1:
+        lines.append(f"\nصفحه {page + 1}/{total_pages}")
+    return _fit("\n".join(lines))
+
+
 # ---------------------------------------------------------------------------
 # نمایش پنل (یک پیام: عکس + کپشن، ویرایش درجا)
 # ---------------------------------------------------------------------------
@@ -532,6 +604,183 @@ async def _render_favorites(
     )
 
 
+async def _notify_admins_new_request(
+    context: ContextTypes.DEFAULT_TYPE, request_row: Dict[str, Any]
+) -> None:
+    """اطلاع مالک/ادمین‌ها از درخواست تازه (الگوی اطلاع گزارش R50)."""
+    requester = (
+        f"@{request_row.get('username')}"
+        if request_row.get("username")
+        else f"کاربر {request_row.get('user_id')}"
+    )
+    note = (
+        f"📥 درخواست انیمه‌ی تازه #{request_row.get('id')}\n"
+        f"🎬 «{request_row.get('anime_name') or ''}»\n"
+        f"👤 درخواست‌کننده: {requester}"
+    )
+    if request_row.get("note"):
+        note += f"\n📝 یادداشت: {request_row.get('note')}"
+    markup = InlineKeyboardMarkup(
+        [
+            [
+                ib(
+                    "📥 مشاهده درخواست",
+                    callback_data=f"yadmin:req:{request_row.get('id')}",
+                    style="primary",
+                )
+            ]
+        ]
+    )
+    for admin_id in dict.fromkeys(
+        [config.OWNER_ID] + list(config.ADMIN_IDS or [])
+    ):
+        if not admin_id:
+            continue
+        try:
+            await context.bot.send_message(admin_id, note, reply_markup=markup)
+        except TelegramError:
+            logger.debug("اطلاع درخواست تازه به %s نرسید", admin_id)
+
+
+async def _finish_request(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    note: str = "",
+) -> None:
+    """ثبت نهایی درخواست از روی پرامپت معلق و نمایش نتیجه در پنل."""
+    state = _state(context)
+    pending = state.get("req_pending") or {}
+    if not isinstance(pending, dict) or not pending.get("name"):
+        return
+    state.pop("req_pending", None)
+    _set_state(context, state)
+
+    user = update.effective_user
+    user_id = pending.get("user_id") or (user.id if user else None)
+    username = pending.get("username") or (user.username if user else None)
+    if not user_id:
+        return
+
+    result, request_row = db.create_anime_request(
+        user_id, username, pending.get("name") or "", note or None
+    )
+    if result == "duplicate":
+        await _show(
+            update, context,
+            pick_text("request_exists", context),
+            request_home_keyboard(),
+        )
+        return
+    if result == "full":
+        await _show(
+            update, context,
+            pick_text("request_full", context),
+            request_home_keyboard(),
+        )
+        return
+    if result != "created" or not request_row:
+        await _show(
+            update, context,
+            pick_text("error_soft", context),
+            back_keyboard(),
+        )
+        return
+
+    text = (
+        f"{pick_text('request_thanks', context)}\n\n"
+        f"🎬 «{request_row.get('anime_name') or ''}»"
+    )
+    markup = InlineKeyboardMarkup(
+        [
+            [
+                ib("🗂️ درخواست‌های من", callback_data="yuna:reqs:0", style="primary"),
+                ib("🌿 پنل یونا", callback_data="yuna:home"),
+            ],
+            [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
+        ]
+    )
+    await _show(update, context, text, markup)
+    await _notify_admins_new_request(context, request_row)
+
+
+async def _render_my_requests(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    user_id: int,
+    page: int,
+) -> None:
+    total = db.count_user_anime_requests(user_id)
+    total_pages = max(1, (total + REQUEST_PAGE_SIZE - 1) // REQUEST_PAGE_SIZE)
+    page = min(max(0, page), total_pages - 1)
+    rows = db.get_user_anime_requests(
+        user_id, REQUEST_PAGE_SIZE, page * REQUEST_PAGE_SIZE
+    )
+    await _show(
+        update,
+        context,
+        my_requests_text(rows, page, total_pages, context),
+        my_requests_keyboard(page, total_pages),
+    )
+
+
+async def yuna_pending_text(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """گیرنده‌ی متن پرامپت‌های معلق یونا (ثبت درخواست کاربر + لینک ادمین).
+
+    بعد از همه‌ی مکالمه‌ها و قبل از yuna_trigger ثبت می‌شود: اگر
+    پرامپتی معلق نباشد، تریگر «یونا» مثل قبل واگذار می‌شود و بقیه‌ی
+    متن‌ها (که قبلاً هیچ پاسخی نداشتند) بی‌صدا رد می‌شوند.
+    """
+    message = update.effective_message
+    user = update.effective_user
+    if not message or not user or not (message.text or ""):
+        return
+
+    # پرامپت لینکِ درخواستِ ادمین (فاز ب۳) اول بررسی می‌شود
+    from .yuna_admin import handle_admin_pending_text
+
+    if await handle_admin_pending_text(update, context):
+        return
+
+    state = _state(context)
+    pending = state.get("req_pending")
+    if not isinstance(pending, dict):
+        pending = None
+    elif float(pending.get("expires") or 0) < time.time():
+        state.pop("req_pending", None)
+        _set_state(context, state)
+        pending = None
+
+    if not pending:
+        if _is_yuna_trigger(message.text):
+            await yuna_trigger(update, context)
+        return
+
+    text = message.text.strip()
+    if pending.get("step") == "name":
+        if not text:
+            await message.reply_text("اسم خالیه 🎬 یه اسم بنویس یا لغو رو بزن.")
+            return
+        pending["name"] = text[:200]
+        pending["step"] = "note"
+        pending["expires"] = time.time() + REQ_PENDING_TTL
+        state["req_pending"] = pending
+        _set_state(context, state)
+        await _show(
+            update,
+            context,
+            pick_text("request_ask_note", context),
+            request_prompt_keyboard(with_skip=True),
+        )
+        return
+
+    if pending.get("step") == "note":
+        await _finish_request(update, context, note=text[:300])
+        return
+
+
 async def handle_yuna_callback(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -543,6 +792,14 @@ async def handle_yuna_callback(
     user_id = query.from_user.id
     data = query.data
     state = _state(context)
+
+    # فاز ب۳: هر کال‌بکِ خارج از فلو ثبت درخواست، پرامپت معلق را لغو می‌کند
+    _req_flow = data in {
+        "yuna:req", "yuna:req_new", "yuna:req_skip", "yuna:req_cancel",
+    } or data.startswith("yuna:reqs")
+    if not _req_flow and state.get("req_pending"):
+        state.pop("req_pending", None)
+        _set_state(context, state)
 
     # --- بستن پنل ---
     if data == "yuna:close":
@@ -727,8 +984,69 @@ async def handle_yuna_callback(
         await open_panel(update, context)
         return
 
-    # --- درخواست و پشتیبانی: در زیرفازهای ب۳/ب۴ ساخته می‌شوند ---
-    if data in ("yuna:req", "yuna:sup"):
+    # --- درخواست انیمه (فاز ب۳) ---
+    if data == "yuna:req":
+        await query.answer()
+        await _show(
+            update,
+            context,
+            pick_text("request_open", context),
+            request_home_keyboard(),
+        )
+        return
+
+    if data == "yuna:req_new":
+        await query.answer()
+        state = _state(context)
+        state["req_pending"] = {
+            "step": "name",
+            "user_id": user_id,
+            "username": query.from_user.username,
+            "expires": time.time() + REQ_PENDING_TTL,
+        }
+        _set_state(context, state)
+        await _show(
+            update,
+            context,
+            pick_text("request_ask_name", context),
+            request_prompt_keyboard(with_skip=False),
+        )
+        return
+
+    if data == "yuna:req_cancel":
+        await query.answer()
+        state.pop("req_pending", None)
+        _set_state(context, state)
+        await _show(
+            update,
+            context,
+            pick_text("request_cancelled", context),
+            request_home_keyboard(),
+        )
+        return
+
+    if data == "yuna:req_skip":
+        pending = state.get("req_pending") or {}
+        if not isinstance(pending, dict) or pending.get("step") != "note":
+            await query.answer(
+                "اول اسم انیمه رو بنویس 🎬", show_alert=True
+            )
+            return
+        await query.answer()
+        await _finish_request(update, context, note="")
+        return
+
+    if data.startswith("yuna:reqs"):
+        await query.answer()
+        try:
+            page = int(parts[2]) if len(parts) > 2 else 0
+        except ValueError:
+            page = 0
+        await _render_my_requests(update, context, user_id, page)
+        return
+
+    # --- پشتیبانی: در زیرفاز ب۴ ساخته می‌شود ---
+    if data == "yuna:sup":
         await query.answer()
         await _show(
             update,
