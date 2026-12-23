@@ -6,7 +6,8 @@
 جای خودشان می‌مانند.
 
 فعلاً: پنل 📥 درخواست‌های انیمه (فهرست با فیلتر وضعیت، جزئیات،
-انجام‌شدن با لینک اختیاری فصل، رد کردن، حذف، اطلاع خودکار به کاربر).
+انجام‌شدن با لینک اختیاری فصل یا لینک پست کانال، رد کردن،
+اطلاع خودکار به کاربر). دکمه‌ی حذف درخواست عمداً وجود ندارد.
 """
 
 import html
@@ -293,7 +294,15 @@ def _detail_text(row: Dict[str, Any], warning: Optional[str] = None) -> str:
     lines.append(f"🕐 ثبت: {fmt_tehran(row.get('created_at'))}")
     lines.append(f"وضعیت: {_STATUS_LABELS.get(status, status)}")
     if row.get("share_code"):
-        lines.append(f"🔗 کد فصل آماده: <code>{html.escape(str(row.get('share_code')))}</code>")
+        stored = str(row.get("share_code"))
+        if stored.startswith("http"):
+            lines.append(
+                f"🔗 لینک پست کانال: <code>{html.escape(stored)}</code>"
+            )
+        else:
+            lines.append(
+                f"🔗 کد فصل آماده: <code>{html.escape(stored)}</code>"
+            )
     if row.get("handled_by_name"):
         lines.append(
             f"🧑‍💼 رسیدگی: {html.escape(str(row.get('handled_by_name')))}"
@@ -322,9 +331,7 @@ def _detail_keyboard(row: Dict[str, Any]) -> InlineKeyboardMarkup:
                 ),
             ]
         )
-    keyboard.append(
-        [ib("🗑️ حذف درخواست", callback_data=f"yadmin:req_del:{row.get('id')}", style="danger")]
-    )
+    # حذف درخواست عمداً دکمه ندارد (درخواست مالک): فقط انجام شد / رد کردن.
     keyboard.append(
         [
             ib("🔙 بازگشت به فهرست", callback_data="yadmin:reqs_back"),
@@ -339,8 +346,6 @@ async def _render_detail(
     chat_id: int,
     request_id: int,
     message_id: Optional[int] = None,
-    warning: Optional[str] = None,
-    confirm_delete: bool = False,
 ) -> None:
     row = db.get_anime_request(request_id)
     if not row:
@@ -354,28 +359,6 @@ async def _render_detail(
             ]
         )
         await _render(context, chat_id, text, markup, message_id)
-        return
-
-    if confirm_delete:
-        markup = InlineKeyboardMarkup(
-            [
-                [
-                    ib(
-                        "✅ بله، حذف کن",
-                        callback_data=f"yadmin:req_del_yes:{request_id}",
-                        style="danger",
-                    ),
-                    ib("❌ انصراف", callback_data=f"yadmin:req:{request_id}"),
-                ]
-            ]
-        )
-        await _render(
-            context,
-            chat_id,
-            _detail_text(row, warning="⚠️ این درخواست برای همیشه حذف شود؟"),
-            markup,
-            message_id,
-        )
         return
 
     await _render(
@@ -399,10 +382,17 @@ async def _notify_user(
     text = f"{pick_text(category)}\n\n🎬 «{row.get('anime_name') or ''}»"
     markup = None
     if status == REQUEST_DONE and share_code:
+        # share_code یا کد فصل (s_...) است یا لینک کامل پست کانال؛
+        # دکمه در هر دو حالت آبی است (درخواست مالک).
         try:
-            url = await build_group_link(context, share_code)
+            if str(share_code).startswith("http"):
+                url = str(share_code)
+                label = "🎬 باز کردن پست"
+            else:
+                url = await build_group_link(context, share_code)
+                label = "🎬 باز کردن فصل"
             markup = InlineKeyboardMarkup(
-                [[InlineKeyboardButton("🎬 باز کردن فصل", url=url)]]
+                [[InlineKeyboardButton(label, url=url, style="primary")]]
             )
         except Exception:  # noqa: BLE001 — لینک فقط مزیت اضافه است
             logger.debug("ساخت لینک فصل برای اطلاع کاربر ممکن نشد", exc_info=True)
@@ -415,14 +405,34 @@ async def _notify_user(
         logger.debug("اطلاع نتیجه درخواست به کاربر نرسید", exc_info=True)
 
 
-def _parse_group_code(text: str) -> Optional[str]:
-    """استخراج کد فصل از لینک پست/بات یا کد خام s_..."""
+# لینک پست کانال عمومی: https://t.me/<username>/<message_id>
+# (نسخه‌ی وب t.me/s/... هم پذیرفته و نرمال می‌شود؛ لینک خصوصی c/... رد است)
+_POST_URL_RE = re.compile(
+    r"https?://t\.me/(?:s/)?([A-Za-z][A-Za-z0-9_]{4,31})/(\d+)"
+    r"(?:/\d+)?(?:[?#][^\s]*)?"
+)
+_POST_BARE_RE = re.compile(r"(?<![\w/])([A-Za-z][A-Za-z0-9_]{4,31})/(\d+)\b")
+
+
+def _parse_done_link(text: str) -> Optional[Tuple[str, str]]:
+    """استخراج لینکِ «انجام شد» از متن ادمین.
+
+    خروجی ("post", url) برای لینک پست کانال — مثل
+    https://t.me/POPAnimes/516 — یا ("group", code) برای لینک بات
+    (?start=s_...) و کد خام فصل. None یعنی نامعتبر.
+    """
+    match = _POST_URL_RE.search(text or "")
+    if match:
+        return "post", f"https://t.me/{match.group(1)}/{match.group(2)}"
     match = re.search(r"[?&]start=([A-Za-z0-9_\-]+)", text or "")
     if match:
-        return match.group(1)
+        return "group", match.group(1)
     tokens = (text or "").strip().split()
     if tokens and re.fullmatch(r"s_[A-Za-z0-9_\-]+", tokens[-1]):
-        return tokens[-1]
+        return "group", tokens[-1]
+    match = _POST_BARE_RE.search(text or "")
+    if match:
+        return "post", f"https://t.me/{match.group(1)}/{match.group(2)}"
     return None
 
 
@@ -448,12 +458,21 @@ async def handle_admin_pending_text(
     if not message or not (message.text or ""):
         return True
 
-    code = _parse_group_code(message.text)
-    link = db.get_group_link(code) if code else None
-    if not link or link.get("status") not in (None, "active"):
+    parsed = _parse_done_link(message.text)
+    share_code: Optional[str] = None
+    if parsed:
+        kind, value = parsed
+        if kind == "post":
+            share_code = value
+        else:
+            link = db.get_group_link(value)
+            if link and link.get("status") in (None, "active"):
+                share_code = value
+    if not share_code:
         await message.reply_text(
-            "این لینک/کد فصل معتبر نبود 🎬\n"
-            "لینک پست کانال یا کد فصل (s_...) را بفرست، "
+            "این لینک معتبر نبود 🎬\n"
+            "لینک پست کانال (مثل https://t.me/POPAnimes/516) "
+            "یا لینک/کد فصل (s_...) را بفرست، "
             "یا دکمه‌ی «بدون لینک ثبت کن» را بزن."
         )
         return True
@@ -469,10 +488,10 @@ async def handle_admin_pending_text(
         REQUEST_DONE,
         handled_by=admin.id if admin else pending.get("admin_id"),
         handled_by_name=_admin_display_name(admin),
-        share_code=code,
+        share_code=share_code,
     ):
         done_row = db.get_anime_request(request_id) or row
-        await _notify_user(context, done_row, share_code=code)
+        await _notify_user(context, done_row, share_code=share_code)
         await _render_detail(
             context,
             pending.get("chat_id"),
@@ -630,7 +649,8 @@ async def handle_yuna_admin_callback(
             pass
         text = (
             f"📤 «{html.escape(str(row.get('anime_name') or ''))}» آماده شد؟\n\n"
-            "لینک فصل/پست کانال را بفرست تا برای کاربر بفرستم — "
+            "لینک پست کانال (مثل https://t.me/POPAnimes/516) یا "
+            "لینک/کد فصل را بفرست تا برای کاربر بفرستم — "
             "یا بدون لینک ثبت کن:"
         )
         await _render(context, chat_id, text, _prompt_keyboard(request_id), message_id)
@@ -657,33 +677,6 @@ async def handle_yuna_admin_callback(
         else:
             await _answer(query, "این درخواست قبلاً رسیدگی شده 🌿")
         await _render_detail(context, chat_id, request_id, message_id)
-        return YUNA_ADMIN_PANEL
-
-    if data.startswith("yadmin:req_del_yes:"):
-        request_id = _id_from(data, "yadmin:req_del_yes:")
-        if request_id is None:
-            await _answer(query)
-            return YUNA_ADMIN_PANEL
-        db.delete_anime_request(request_id)
-        try:
-            context.user_data.pop(ADMIN_PENDING_KEY, None)
-        except (AttributeError, TypeError):
-            pass
-        await _answer(query, "🗑️ حذف شد")
-        view = _view(context)
-        await _render_requests(
-            context, chat_id, view.get("filter", "pending"),
-            int(view.get("page") or 0), message_id,
-        )
-        return YUNA_ADMIN_PANEL
-
-    if data.startswith("yadmin:req_del:"):
-        request_id = _id_from(data, "yadmin:req_del:")
-        await _answer(query)
-        if request_id is not None:
-            await _render_detail(
-                context, chat_id, request_id, message_id, confirm_delete=True
-            )
         return YUNA_ADMIN_PANEL
 
     if data.startswith("yadmin:req:"):
