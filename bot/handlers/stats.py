@@ -12,6 +12,8 @@ from ..database import db
 from ..decorators import admin_only
 from ..keyboards import build_pagination_row, ib
 from ..utils import (
+    format_quality,  # R52
+    is_other_season_name, season_part_text, part_word_for,  # R53
     build_download_link,
     count_range_messages,
     fmt_tehran,
@@ -93,6 +95,8 @@ async def show_stats_menu(
             ib("🗂️ آمار دیتابیس", callback_data="stats_db"),
             ib("📈 آمار آپلود", callback_data="stats_uploads"),
         ],
+        # R55: بازدیدهای خلاصه داستان و پست‌ها (درخواست کاربر)
+        [ib("👁 بازدید خلاصه/پست‌ها", callback_data="stats_views")],
         [ib("🏠 بازگشت به منوی اصلی", callback_data="stats_back_main")],
     ]
     await safe_edit_or_send(
@@ -119,6 +123,8 @@ async def show_users_stats(
 
     # R8a: آخرین دانلود + شمار یکتای فصل/پارت برای هر کاربر
     download_info = db.get_user_download_info()
+    # R55: شمار بازدید خلاصه/پست + آخرین بازدید هر کاربر
+    view_info = db.get_user_view_info()
 
     lines = [
         "👥 <b>لیست کاربران ربات</b>\n",
@@ -146,7 +152,7 @@ async def show_users_stats(
             )
             lines.append(
                 f"   🎬 آخرین دانلود: {html.escape(title)}"
-                f" ({html.escape(last['quality'])})"
+                f" ({html.escape(format_quality(last['quality']))})"  # R52
             )
             lines.append(
                 f"      🕒 {fmt_tehran(last['downloaded_at'])}"
@@ -154,6 +160,20 @@ async def show_users_stats(
             )
         else:
             lines.append("   🎬 آخرین دانلود: —\n")
+
+        # R55: بازدیدهای خلاصه داستان و پست‌های همین کاربر
+        vinfo = view_info.get(user["user_id"])
+        if vinfo:
+            lines.append(
+                f"   👁 بازدیدها: {vinfo.get('summary', 0)} خلاصه"
+                f" | {vinfo.get('post', 0)} پست"
+            )
+            vlast = vinfo.get("last")
+            if vlast:
+                lines.append(
+                    f"      🕒 آخرین بازدید: {_view_event_label(vlast)}"
+                    f" — {fmt_tehran(vlast['created_at'])}"
+                )
 
     pages = total_pages(total, per_page)
     lines.append(f"\n📄 صفحه {page + 1} از {pages}")
@@ -165,6 +185,91 @@ async def show_users_stats(
         f"stats_users_page:{page - 1}",
         "stats_users",
         f"stats_users_page:{page + 1}",
+    )
+    if nav:
+        keyboard.append(nav)
+    keyboard.append([ib("🔙 بازگشت", callback_data="stats_back")])
+
+    await safe_edit_or_send(
+        context,
+        chat_id,
+        "\n".join(lines),
+        InlineKeyboardMarkup(keyboard),
+        message_id,
+        parse_mode="HTML",
+    )
+
+
+def _view_event_label(event: dict) -> str:
+    """R55: برچسب کوتاه یک رویداد بازدید برای آمار."""
+    if (event.get("view_type") or "") == "post":
+        pname = html.escape(event.get("post_name") or "بدون نام")
+        return f"📨 پست «{pname}»"
+    anime = html.escape(event.get("anime_name") or "نامشخص")
+    season = (event.get("season_num") or "").strip()
+    part = (event.get("part_num") or "").strip()
+    suffix = ""
+    if season:
+        # R55: فرعی‌ها (OVA/ONA/Special/Spin-off) شماره‌اند نه پارت
+        if is_other_season_name(season):
+            suffix = f" — {html.escape(season_part_text(season, part))}"
+        else:
+            suffix = f" — فصل {html.escape(season)}"
+            if part and part != "ندارد":
+                suffix += f" | پارت {html.escape(part)}"
+    return f"🧧 خلاصه «{anime}»{suffix}"
+
+
+VIEWS_PAGE_SIZE = 10  # R55: رویداد در هر صفحهٔ «👁 بازدیدها»
+
+
+async def show_views_stats(
+    chat_id: int,
+    context: ContextTypes.DEFAULT_TYPE,
+    page: int = 0,
+    message_id: int = None,
+) -> None:
+    """R55: صفحهٔ «👁 بازدید خلاصه/پست‌ها» — چه کسی چه چیزی را دیده."""
+    counts = db.get_view_counts()
+    total = counts["total"]
+    pages = max(1, total_pages(total, VIEWS_PAGE_SIZE))
+    page = min(max(0, page), pages - 1)
+    offset = page * VIEWS_PAGE_SIZE
+    events = db.get_recent_view_events(VIEWS_PAGE_SIZE, offset)
+
+    lines = [
+        "👁 <b>بازدید خلاصه داستان و پست‌ها</b>\n",
+        f"🧧 خلاصه داستان: {counts['summary']} بازدید"
+        f" | 📨 پست: {counts['post']} بازدید\n",
+        "─" * 25,
+    ]
+
+    if not events:
+        lines.append("\nهنوز بازدیدی ثبت نشده است.")
+    else:
+        for idx, event in enumerate(events, start=offset + 1):
+            name = event.get("first_name") or "نامشخص"
+            if event.get("last_name"):
+                name += f" {event['last_name']}"
+            username = (
+                f"@{event['username']}" if event.get("username") else "بدون یوزرنیم"
+            )
+            lines.append(f"{idx}. {html.escape(str(name))}")
+            lines.append(
+                f"   🆔 {event['user_id']} | {html.escape(username)}"
+            )
+            lines.append(f"   {_view_event_label(event)}")
+            lines.append(f"   🕒 {fmt_tehran(event['created_at'])}\n")
+
+    lines.append(f"\n📄 صفحه {page + 1} از {pages}")
+
+    keyboard = []
+    nav = build_pagination_row(
+        page,
+        pages,
+        f"stats_views_page:{page - 1}",
+        "stats_views",
+        f"stats_views_page:{page + 1}",
     )
     if nav:
         keyboard.append(nav)
@@ -390,7 +495,7 @@ async def show_reports_stats(
             note = " 📝" if report.get("report_text") else ""
             lines.append(
                 f"{idx}. {icon} <b>{html.escape(report['anime_name'])}</b> "
-                f"({html.escape(report['quality'])}){note}"
+                f"({html.escape(format_quality(report['quality']))}){note}"  # R52
             )
             lines.append(f"   🆔 کاربر: {report['user_id']}")
             lines.append(f"   📅 تاریخ: {fmt_tehran(report['created_at'])}")
@@ -547,7 +652,7 @@ async def show_report_detail(
             f"🔍 جزئیات گزارش #{report['id']}",
             "─" * 25,
             f"🎬 انیمه: {title}",
-            f"📹 کیفیت: {report['quality']}",
+            f"📹 کیفیت: {format_quality(report['quality'])}",  # R52
             f"📺 بازه قسمت: {report.get('episode_range') or '—'}",
             f"🗄️ کانال ذخیره: {channel}",
             f"📨 بازه پیام‌ها: {report.get('channel_msg_range') or '—'}",
@@ -645,15 +750,15 @@ async def _resolve_report(
             if (report.get("anime_type") or "") == "سینمایی":
                 detail_lines.append(f"📽 سینمایی شماره {season}")
             else:
-                season_line = f"📚 فصل {season}"
-                if part:
-                    season_line += f" | پارت {part}"
-                detail_lines.append(season_line)
+                # R53: فرعی‌ها «OVA | 1» — بدون کلمهٔ «پارت»
+                detail_lines.append(
+                    "📚 " + season_part_text(season, part)
+                )
         episode_range = (report.get("episode_range") or "").strip()
         # برای سینمایی، episode_range placeholder («1») است — نشان نده
         if episode_range and (report.get("anime_type") or "") != "سینمایی":
             detail_lines.append(f"📺 قسمت: {episode_range}")
-        detail_lines.append(f"🎞 کیفیت: {report['quality']}")
+        detail_lines.append(f"🎞 کیفیت: {format_quality(report['quality'])}")  # R52
         notice = Msg.REPORT_RESOLVED_NOTICE.format(
             details="\n".join(detail_lines)
         )
@@ -711,6 +816,9 @@ def _db_group_label(name, season, part, is_cinema):
             return f"«{name}» — سینمایی شماره {season}"
         # R19: سینماییِ بدون شماره (mn:none)
         return f"«{name}» — سینمایی (شماره ندارد)"
+    # R53: فرعی‌ها (OVA/ONA/Special/Spin-off) شماره‌اند نه پارت
+    if is_other_season_name(season):
+        return f"«{name}» — {season_part_text(season, part)}"
     label = f"«{name}» — فصل {season or 'نامشخص'}"
     if part:
         label += f" | پارت {part}"
@@ -847,14 +955,14 @@ async def show_db_quality_stats(chat_id, context, message_id=None):
         cnt = by_quality.pop(quality, 0)
         pct = f"{round(cnt * 100 / total)}%" if total else "—"
         lines.append(
-            f"{idx}. {html.escape(quality)}: <b>{cnt}</b> ({pct})"
+            f"{idx}. {html.escape(format_quality(quality))}: <b>{cnt}</b> ({pct})"  # R52
         )
         idx += 1
     # مقدار‌های خارج از منو (قدیمی) — نزولی بر اساس تعداد
     for quality, cnt in sorted(by_quality.items(), key=lambda kv: -kv[1]):
         pct = f"{round(cnt * 100 / total)}%" if total else "—"
         lines.append(
-            f"{idx}. {html.escape(quality)}: <b>{cnt}</b> ({pct})"
+            f"{idx}. {html.escape(format_quality(quality))}: <b>{cnt}</b> ({pct})"  # R52
         )
         idx += 1
 
@@ -1093,6 +1201,12 @@ async def handle_stats_callback(
         )
     elif data == "stats_db":
         await show_db_stats(chat_id, context, message_id)
+    elif data == "stats_views":
+        await show_views_stats(chat_id, context, 0, message_id)
+    elif data.startswith("stats_views_page:"):
+        await show_views_stats(
+            chat_id, context, int(data.split(":")[1]), message_id
+        )
     elif data == "stats_uploads":
         await show_upload_stats(chat_id, context, message_id)
     elif data == "stats_db_qual":

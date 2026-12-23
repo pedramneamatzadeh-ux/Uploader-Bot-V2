@@ -154,6 +154,59 @@ class SettingsMixin:
                     chats.append(value)
             config.SUMMARY_PHOTO_CHATS = chats
 
+        # R46: ارسال فایل‌های آپلود بدون کپشن (پیش‌فرض روشن)
+        if "send_without_caption" in data:
+            raw = data.get("send_without_caption")
+            if isinstance(raw, bool):
+                config.SEND_WITHOUT_CAPTION = raw
+            elif isinstance(raw, (int, float)):
+                config.SEND_WITHOUT_CAPTION = bool(raw)
+            elif isinstance(raw, str):
+                config.SEND_WITHOUT_CAPTION = raw.strip().lower() in (
+                    "1", "true", "yes", "on", "فعال", "روشن",
+                )
+            else:
+                logger.warning(
+                    "send_without_caption نامعتبر — نادیده گرفته شد."
+                )
+
+        # R55: حالت/متن‌های کپشن سفارشی فایل‌ها (جدول file_captions)
+        if "caption_mode" in data:
+            mode = str(data.get("caption_mode") or "").strip()
+            if mode in (
+                "", "none", "channel", "fixed", "random_selected", "random_all",
+            ):
+                config.CAPTION_MODE = mode
+            else:
+                logger.warning("caption_mode نامعتبر — نادیده گرفته شد.")
+        if "caption_fixed_id" in data:
+            try:
+                config.CAPTION_FIXED_ID = int(data.get("caption_fixed_id") or 0)
+            except (TypeError, ValueError):
+                logger.warning("caption_fixed_id نامعتبر — نادیده گرفته شد.")
+        if "caption_selected_ids" in data:
+            raw = data.get("caption_selected_ids") or []
+            selected: List[int] = []
+            if isinstance(raw, (list, tuple)):
+                for item in raw:
+                    try:
+                        value = int(item)
+                    except (TypeError, ValueError):
+                        continue
+                    if value > 0 and value not in selected:
+                        selected.append(value)
+            config.CAPTION_SELECTED_IDS = selected
+
+        # R45: آدرس عمومی API (خالی = تنظیم نشده)
+        if "api_public_url" in data:
+            url = str(data.get("api_public_url") or "").strip().rstrip("/")
+            if url.startswith(("http://", "https://")):
+                config.API_PUBLIC_URL = url
+            else:
+                if url:
+                    logger.warning("api_public_url نامعتبر — نادیده گرفته شد.")
+                config.API_PUBLIC_URL = ""
+
         photo_chat = data.get("summary_photo_chat")
         if "summary_photo_chat" in data:
             try:

@@ -257,6 +257,17 @@ class UploadsMixin:
             return False
 
         with self.connect() as connection:
+            # R53: کلید قدیمی گروه را قبل از ویرایش بردار — اگر فصل/پارت/
+            # نام/نوع عوض شود، لینک فصل با **حفظ کد** هم‌گام می‌شود.
+            before = connection.execute(
+                """
+                SELECT anime_name, season_num, part_num, anime_type
+                FROM uploads
+                WHERE session_id = ?
+                """,
+                (session_id,),
+            ).fetchone()
+
             cursor = connection.execute(
                 f"""
                 UPDATE uploads
@@ -268,8 +279,48 @@ class UploadsMixin:
                     session_id,
                 ),
             )
+            changed = cursor.rowcount > 0
 
-            return cursor.rowcount > 0
+            identity_fields = {
+                "anime_name", "season_num", "part_num", "anime_type",
+            }
+            rekey_args = None
+            if changed and before and field in identity_fields:
+                old_key = (
+                    before["anime_name"] or "",
+                    (before["season_num"] or "").strip(),
+                    (before["part_num"] or "").strip(),
+                    (before["anime_type"] or "").strip(),
+                )
+                new_key = (
+                    before["anime_name"] or "",
+                    (before["season_num"] or "").strip(),
+                    (before["part_num"] or "").strip(),
+                    (before["anime_type"] or "").strip(),
+                )
+                if field == "anime_name":
+                    new_key = (str(value or "").strip(), new_key[1],
+                               new_key[2], new_key[3])
+                elif field == "season_num":
+                    new_key = (new_key[0], str(value or "").strip(),
+                               new_key[2], new_key[3])
+                elif field == "part_num":
+                    new_key = (new_key[0], new_key[1],
+                               str(value or "").strip(), new_key[3])
+                elif field == "anime_type":
+                    new_key = (new_key[0], new_key[1], new_key[2],
+                               str(value or "").strip())
+
+                if old_key != new_key:
+                    # R53: بعد از بستن connection (commit) اجرا می‌شود تا
+                    # rekey وضعیت تازهٔ uploads را ببیند، نه وضعیت داخل
+                    # تراکنش باز را.
+                    rekey_args = (old_key, new_key)
+
+        if rekey_args:
+            self.rekey_group_links(*rekey_args)
+
+        return changed
 
     def toggle_status(
         self,

@@ -24,7 +24,8 @@ from .ongoingdb import OngoingMixin
 from .postsdb import PostsMixin
 from .custom_db import CustomDbMixin
 from .summaries import SummariesMixin
-from .yuna import YunaMixin
+from .captions import CaptionsMixin  # R55
+from .yuna import YunaMixin  # فاز ب: پنل یونا
 
 
 class Database(
@@ -40,7 +41,8 @@ class Database(
     PostsMixin,
     CustomDbMixin,
     SummariesMixin,
-    YunaMixin,
+    CaptionsMixin,  # R55
+    YunaMixin,  # فاز ب: پنل یونا
 ):
     pass
 

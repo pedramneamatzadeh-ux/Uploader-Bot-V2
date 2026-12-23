@@ -28,6 +28,7 @@ from ...constants import (
 from ...database import db
 from ...decorators import admin_only
 from ...keyboards import (
+    UPLOAD_CANCEL_INLINE,
     ib,
     build_add_quality_keyboard,
     build_pagination_row,
@@ -35,6 +36,7 @@ from ...keyboards import (
     main_menu_for,
 )
 from ...utils import (
+    format_quality,  # R52
     build_download_link,
     build_group_link,
     fmt_tehran,
@@ -466,9 +468,22 @@ async def _dispatch_management(
             context.user_data.pop(key, None)
 
         # import تنبل — بدون ایجاد حلقه ماژولی بین پکیج‌ها
-        from ..upload.common import EPISODE_QUESTION_TEXT
+        from ..upload.common import (
+            EPISODE_QUESTION_TEXT,
+            episode_question_text_for,
+            set_question_message,
+        )
 
-        await query.edit_message_text(EPISODE_QUESTION_TEXT)
+        # R50: مثل زنجیرهٔ آپلود، «لغو آپلود» زیر پرامپت باشد + پیام
+        # سؤال برای بستن خودکار پس از جواب ثبت شود.
+        # R54: فرعی‌ها ⇒ راهنمای کد غیرعددی (20.5 / 19R)
+        await query.edit_message_text(
+            episode_question_text_for(season),
+            reply_markup=UPLOAD_CANCEL_INLINE,
+        )
+        set_question_message(
+            context, getattr(query.message, "message_id", None)
+        )
         return EPISODE_RANGE
 
     # --- R10: خلاصه داستان فصل ---
@@ -929,7 +944,7 @@ async def _dispatch_management(
         session_id = parts[-1]
         quality = ":".join(parts[1:-1])
         if db.update_upload(session_id, "quality", quality):
-            await query.answer(f"✅ کیفیت به {quality} تغییر یافت.")
+            await query.answer(f"✅ کیفیت به {format_quality(quality)} تغییر یافت.")  # R52
             await show_link_detail(chat_id, context, session_id)
         else:
             await query.answer("❌ خطا در تغییر کیفیت.")
@@ -1009,13 +1024,28 @@ async def _dispatch_management(
 
     if data.startswith("aq_"):
         quality = data[3:]
+        # R50: قبلاً session_id در این شاخه هرگز مقدار نمی‌گرفت و کلیک روی
+        # هر کیفیت با UnboundLocalError می‌شکست. مرجع از add_quality_ref یا
+        # اولین ردیف لیست کیفیت‌ها (l4) بازسازی می‌شود.
+        ref = context.user_data.get("add_quality_ref") or {}
+        session_id = ref.get("session_id") or ""
+        if not session_id:
+            rows = manage.get("l4") or []
+            if rows:
+                session_id = rows[0].get("session_id") or ""
+        if session_id and not ref:
+            ref = db.get_upload_by_id(session_id) or {}
+            if ref:
+                context.user_data["add_quality_ref"] = ref
         context.user_data["aq_quality"] = quality
         context.user_data["aq_waiting"] = True
         await query.edit_message_text(
-            f"✅ کیفیت: {quality}\n\n🔢 محدوده پیام را وارد کن. "
+            f"✅ کیفیت: {format_quality(quality)}\n\n🔢 محدوده پیام را وارد کن. "  # R52
             + MSG_IDS_HINT,
             # R23: بازگشت اینلاین به کیفیت‌های همین لینک
-            reply_markup=_back_keyboard(f"link:{session_id}"),
+            reply_markup=_back_keyboard(
+                f"link:{session_id}" if session_id else "level"
+            ),
         )
         return MANAGE_EDIT
 

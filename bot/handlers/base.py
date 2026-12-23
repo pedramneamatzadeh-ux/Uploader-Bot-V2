@@ -18,7 +18,13 @@ from ..services.delivery import (
 )
 from ..services.group_panel import deliver_group_panel
 from ..services.panels import close_panels_for
-from ..utils import build_download_link, fmt_tehran, track_user
+from ..utils import (
+    build_download_link,
+    fmt_tehran,
+    format_quality,
+    is_other_season_name, season_part_text, part_word_for,
+    track_user,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -158,14 +164,12 @@ def _report_details_text(report: dict) -> str:
         if (report.get("anime_type") or "") == "سینمایی":
             lines.append(f"📽 سینمایی شماره {season}")
         else:
-            line = f"📚 فصل {season}"
-            if part:
-                line += f" | پارت {part}"
-            lines.append(line)
+            # R53: فرعی‌ها «OVA | 1» — بدون کلمهٔ «پارت»
+            lines.append("📚 " + season_part_text(season, part))
     episode = (report.get("episode_range") or "").strip()
     if episode and (report.get("anime_type") or "") != "سینمایی":
         lines.append(f"📺 قسمت: {episode}")
-    lines.append(f"🎞 کیفیت: {report.get('quality') or '—'}")
+    lines.append(f"🎞 کیفیت: {format_quality(report.get('quality') or '—')}")  # R52
     return "\n".join(lines)
 
 
@@ -510,12 +514,24 @@ async def _notify_admins_report(
     followup: bool = False,
     cancelled: bool = False,
     closed_id: Optional[int] = None,
+    created: bool = False,
 ) -> None:
-    """R37: اطلاع مالک/ادمین‌ها از توضیح تازه یا بسته‌شدن گزارش."""
+    """R37: اطلاع مالک/ادمین‌ها از توضیح تازه یا بسته‌شدن گزارش.
+
+    R50: `created` ⇒ پیام «ثبت گزارش جدید» با اطلاعات انیمه و (در صورت
+    وجود) توضیح کاربر — مثل همان پیام‌های اطلاع‌رسانی قبلی.
+    """
     report = db.get_report_by_id(report_id)
     if not report:
         return
-    if cancelled:
+    if created:
+        note = (
+            f"🆕 گزارش #{report_id} ثبت شد.\n\n"
+            f"{_report_details_text(report)}"
+        )
+        if (text or "").strip():
+            note += f"\n\n— توضیح کاربر:\n{(text or '').strip()}"
+    elif cancelled:
         note = f"❌ گزارش #{report_id} توسط گزارش‌دهنده بسته شد."
     elif followup:
         if closed_id:
@@ -621,11 +637,17 @@ async def receive_report_text(
 
     text = (update.message.text or "").strip()
     try:
-        db.save_report(session_id, update.effective_user.id, text or None)
+        new_id = db.save_report(
+            session_id, update.effective_user.id, text or None
+        )
     except sqlite3.Error:
         logger.exception("ثبت گزارش ناموفق session=%s", session_id)
         await update.message.reply_text(Msg.SAVE_ERROR)
         return ConversationHandler.END
+
+    # R50: اطلاع مالک/ادمین‌ها از گزارش جدید (با توضیح کاربر)
+    if new_id:
+        await _notify_admins_report(context, new_id, text, created=True)
 
     if not await _edit_report_message(context, Msg.REPORT_SAVED):
         await update.message.reply_text(Msg.REPORT_SAVED)
@@ -647,11 +669,15 @@ async def report_skip(
         return ConversationHandler.END
 
     try:
-        db.save_report(session_id, query.from_user.id, None)
+        new_id = db.save_report(session_id, query.from_user.id, None)
     except sqlite3.Error:
         logger.exception("ثبت گزارش ناموفق session=%s", session_id)
         await query.edit_message_text(Msg.SAVE_ERROR)
         return ConversationHandler.END
+
+    # R50: اطلاع مالک/ادمین‌ها از گزارش جدید (بدون توضیح)
+    if new_id:
+        await _notify_admins_report(context, new_id, None, created=True)
 
     context.user_data.pop("pending_report_msg", None)
     await query.edit_message_text(Msg.REPORT_SAVED)

@@ -41,6 +41,11 @@ from ...keyboards import (
     quality_keyboard,
 )
 from ...utils import (
+    is_other_season_name, season_part_text, part_word_for,  # R53
+    display_other_season,  # R55
+    
+    format_quality,  # R52
+    normalize_digits,  # R54
     register_panel_message,
     build_download_link,
     build_group_link,
@@ -100,9 +105,17 @@ async def show_ongoing_upload_select(
         for idx, item in enumerate(items, start=1):
             season = item.get("season_num") or "نامشخص"
             part = item.get("part_num") or "ندارد"
-            lines.append(
-                f"{idx}. 🎬 {item['anime_name']} | فصل {season} | پارت {part}"
-            )
+            if is_other_season_name(item.get("season_num")):
+                # R53: فرعی‌ها «OVA | 1» — بدون کلمهٔ «پارت»
+                lines.append(
+                    f"{idx}. 🎬 {item['anime_name']} | "
+                    + season_part_text(
+                        item.get("season_num"), item.get("part_num"))
+                )
+            else:
+                lines.append(
+                    f"{idx}. 🎬 {item['anime_name']} | فصل {season} | پارت {part}"
+                )
             short = item["anime_name"]
             if len(short) > 22:
                 short = short[:19] + "..."
@@ -151,11 +164,20 @@ async def prompt_ongoing_db_or_episode(
         upload["db_name"] = only["name"]
         context.user_data["ongoing_upload"] = upload
 
-        await query.edit_message_text(
-            f"🎬 انیمه انتخاب‌شده: {anime_name}\n\n"
-            "شماره قسمت جدید را وارد کن. مثال: 5\n"
-            "اگر چند قسمت همزمان است، مثال: 5-6"
-        )
+        # R54: فرعی‌ها (OVA/ONA/Special/Spin-off) ⇒ کد غیرعددی هم مجاز
+        if is_other_season_name(upload.get("season_num") or ""):
+            qtext = (
+                f"🎬 انیمه انتخاب‌شده: {anime_name}\n\n"
+                "شماره یا کد قسمت جدید را وارد کن. مثال: 5 یا 20.5 یا 19R\n"
+                "اگر چند قسمت همزمان است، مثال: 5-6"
+            )
+        else:
+            qtext = (
+                f"🎬 انیمه انتخاب‌شده: {anime_name}\n\n"
+                "شماره قسمت جدید را وارد کن. مثال: 5\n"
+                "اگر چند قسمت همزمان است، مثال: 5-6"
+            )
+        await query.edit_message_text(qtext)
         return ONGOING_UPLOAD_EPISODE
 
     keyboard = [
@@ -199,13 +221,22 @@ async def select_ongoing_database(
     anime_name = upload.get("anime_name", "")
 
     await query.edit_message_text(f"🗄️ دیتابیس انتخاب‌شده: {dbx['name']}")
-    await context.bot.send_message(
-        chat_id=query.from_user.id,
-        text=(
+    # R54: فرعی‌ها ⇒ کد غیرعددی هم مجاز (مثل مسیر تک‌دیتابیسی)
+    if is_other_season_name(upload.get("season_num") or ""):
+        ep_text = (
+            f"🎬 انیمه: {anime_name}\n\n"
+            "شماره یا کد قسمت جدید را وارد کن. مثال: 5 یا 20.5 یا 19R\n"
+            "اگر چند قسمت همزمان است، مثال: 5-6"
+        )
+    else:
+        ep_text = (
             f"🎬 انیمه: {anime_name}\n\n"
             "شماره قسمت جدید را وارد کن. مثال: 5\n"
             "اگر چند قسمت همزمان است، مثال: 5-6"
-        ),
+        )
+    await context.bot.send_message(
+        chat_id=query.from_user.id,
+        text=ep_text,
         reply_markup=ONGOING_CANCEL_MENU,
     )
     await query.answer()
@@ -286,18 +317,40 @@ async def receive_ongoing_upload_episode(
         return cancel_state
 
     valid, error = validate_episode_input(text)
+    upload = context.user_data.get("ongoing_upload")
+    # R54: برای فرعی‌ها کد قسمت می‌تواند غیرعددی باشد (20.5 / 19R)
+    free_episode = None
+    if not valid and upload and is_other_season_name(
+        upload.get("season_num") or ""
+    ):
+        # import تنبل — پرهیز از حلقهٔ ماژولی با پکیج آپلود اصلی
+        from ..upload.common import is_valid_free_number
+
+        free = " ".join(normalize_digits(text).split()).replace("٫", ".")
+        if is_valid_free_number(free):
+            valid, error = True, ""
+            free_episode = free
+        else:
+            error = (
+                "برای فرعی‌ها عدد/بازه (مثلاً 2 یا 1-12) یا کد کوتاه "
+                "(مثلاً 20.5 یا 19R) وارد کن."
+            )
     if not valid:
         await update.message.reply_text(f"❌ {error}\nدوباره وارد کن:")
         return ONGOING_UPLOAD_EPISODE
 
-    upload = context.user_data.get("ongoing_upload")
     if not upload:
         await update.message.reply_text("❌ اطلاعات انیمه پیدا نشد. دوباره شروع کن.")
         await go_to_ongoing_list(context, update.message.chat_id)
         return ONGOING_LIST
 
-    # R22: ذخیرهٔ یکدست (ارقام انگلیسی، بدون فاصله)
-    upload["episode_range"] = normalize_id_list_text(text)
+    # R22: ذخیرهٔ یکدست (ارقام انگلیسی، بدون فاصله)؛ R54: برچسب آزاد
+    # فرعی فاصله‌های داخلی‌اش را نگه می‌دارد.
+    upload["episode_range"] = (
+        free_episode
+        if free_episode is not None
+        else normalize_id_list_text(text)
+    )
 
     sent = await update.message.reply_text(
         "نوع آپلود را انتخاب کن:",
@@ -382,7 +435,7 @@ async def ongoing_single_quality_callback(
     upload["quality"] = quality
 
     await query.edit_message_text(
-        f"✅ کیفیت: {quality}\n\n🔢 محدوده پیام‌های کانال را وارد کن. "
+        f"✅ کیفیت: {format_quality(quality)}\n\n🔢 محدوده پیام‌های کانال را وارد کن. "  # R52
         + MSG_IDS_HINT
     )
     return ONGOING_UPLOAD_SINGLE_RANGE
@@ -429,7 +482,7 @@ async def ongoing_multi_quality_callback(
     context.user_data["_ongoing_current_quality"] = quality
 
     await query.edit_message_text(
-        f"✅ کیفیت: {quality}\n\n🔢 محدوده پیام این کیفیت را وارد کن. "
+        f"✅ کیفیت: {format_quality(quality)}\n\n🔢 محدوده پیام این کیفیت را وارد کن. "  # R52
         + MSG_IDS_HINT
     )
     return ONGOING_UPLOAD_MULTI_RANGE
@@ -472,7 +525,7 @@ async def receive_ongoing_multi_range(
             next_quality = seq[idx]
             context.user_data["_ongoing_current_quality"] = next_quality
             await update.message.reply_text(
-                f"🔢 محدوده پیام کیفیت {next_quality} را وارد کن. "
+                f"🔢 محدوده پیام کیفیت {format_quality(next_quality)} را وارد کن. "  # R52
                 + MSG_IDS_HINT,
                 reply_markup=ONGOING_CANCEL_MENU,
             )
@@ -570,6 +623,16 @@ async def show_ongoing_upload_confirm(
 ) -> None:
     upload = context.user_data.get("ongoing_upload", {})
     part_display = upload.get("part_num") or "ندارد"
+    # R53: فرعی‌ها (OVA/ONA/Special/Spin-off) شماره دارند نه پارت
+    if is_other_season_name(upload.get("season_num")):
+        # R55: نمایش استاندارد («اسپین آف» قدیمی ⇒ «Spin-off»)
+        season_line = (
+            f"🎞️ فرعی: {display_other_season(upload.get('season_num'))}"
+        )
+        part_line_txt = f"🔢 شماره: {part_display}"
+    else:
+        season_line = f"🎞️ فصل: {upload.get('season_num') or 'نامشخص'}"
+        part_line_txt = f"📦 پارت: {part_display}"
     db_line = (
         f"🗄️ دیتابیس: {upload.get('db_name')}\n" if upload.get(
             "db_name") else ""
@@ -578,8 +641,8 @@ async def show_ongoing_upload_confirm(
     lines = [
         "📋 خلاصه آپلود قسمت جدید:",
         f"{db_line}🎬 انیمه: {upload.get('anime_name')}",
-        f"🎞️ فصل: {upload.get('season_num') or 'نامشخص'}",
-        f"📦 پارت: {part_display}",
+        f"{season_line}",
+        f"{part_line_txt}",
         f"📺 قسمت: {upload.get('episode_range')}",
         f"🖨 بلوری: {'✅ بله' if upload.get('is_bluray') else '❌ خیر'}",
         "",
@@ -589,10 +652,10 @@ async def show_ongoing_upload_confirm(
         lines.append("کیفیت‌ها:")
         for idx, item in enumerate(upload["qualities"], start=1):
             lines.append(
-                f"{idx}. {item['quality']} → محدوده {item['channel_msg_range']}"
+                f"{idx}. {format_quality(item['quality'])} → محدوده {item['channel_msg_range']}"  # R52
             )
     else:
-        lines.append(f"📹 کیفیت: {upload.get('quality')}")
+        lines.append(f"📹 کیفیت: {format_quality(upload.get('quality'))}")  # R52
         lines.append(f"🔢 محدوده پیام: {upload.get('channel_msg_range')}")
 
     lines.append("\nآیا اطلاعات صحیح است؟")
@@ -678,7 +741,7 @@ async def confirm_ongoing_upload(
                 }
                 db.save_upload(session_id, entry, admin_id)
                 link = await build_download_link(context, session_id)
-                links_text += f"🔗 {q['quality']}: <code>{link}</code>\n"
+                links_text += f"🔗 {format_quality(q['quality'])}: <code>{link}</code>\n"  # R52
         else:
             session_id = str(uuid.uuid4())
             entry = {

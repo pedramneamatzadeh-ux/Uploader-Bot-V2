@@ -64,6 +64,9 @@ class GroupLinkMixin:
     ) -> Dict[str, Any]:
         """کد گروه را برمی‌گرداند؛ اگر نبود می‌سازد (idempotent).
 
+        R53: اگر کلید دقیق نبود ولی ردیف «یتیم» هم‌نام/هم‌فصل وجود
+        داشت (مثلاً پارتِ گروه بعد از آپلود عوض شده)، **همان ردیف با
+        همان کد** به کلید جدید منتقل می‌شود — لینک فصل هرگز عوض نمی‌شود.
         خروجی: {"share_code", "status", "created": bool}
         """
         key = self._group_key(anime_name, season_num, part_num, anime_type)
@@ -77,6 +80,8 @@ class GroupLinkMixin:
                   AND season_num = ?
                   AND part_num = ?
                   AND anime_type = ?
+                ORDER BY id
+                LIMIT 1
                 """,
                 key,
             ).fetchone()
@@ -85,6 +90,16 @@ class GroupLinkMixin:
                 return {
                     "share_code": row["share_code"],
                     "status": row["status"],
+                    "created": False,
+                }
+
+            # R53: ردیف یتیمِ هم‌نام/هم‌فصل (پارت/نوع قدیمی) را درجا
+            # به همین کلید منتقل کن — کد حفظ می‌شود.
+            adopted = self._adopt_stale_group_link(connection, key)
+            if adopted:
+                return {
+                    "share_code": adopted["share_code"],
+                    "status": adopted["status"],
                     "created": False,
                 }
 
@@ -125,6 +140,121 @@ class GroupLinkMixin:
             raise sqlite3.IntegrityError(
                 "ساخت کد یکتا برای لینک گروه ممکن نشد"
             )
+
+    @staticmethod
+    def _key_has_uploads(connection, key: tuple) -> bool:
+        row = connection.execute(
+            """
+            SELECT 1 FROM uploads
+            WHERE anime_name = ?
+              AND COALESCE(season_num, '') = ?
+              AND COALESCE(part_num, '') = ?
+            LIMIT 1
+            """,
+            (key[0], key[1], key[2]),
+        ).fetchone()
+        return row is not None
+
+    def _adopt_stale_group_link(
+        self, connection, key: tuple
+    ) -> Optional[Dict[str, Any]]:
+        """R53: ردیف لینکِ یتیمِ هم‌نام/هم‌فصل را به کلید جدید می‌برد.
+
+        «یتیم» = کلیدش (نام، فصل، پارت) دیگر در uploads نیست. فقط وقتی
+        برمی‌گرداند که **دقیقاً یک** ردیف یتیمِ هم‌نام/هم‌فصل وجود داشته
+        باشد تا هرگز لینکِ فصل دیگری جابه‌جا نشود.
+        """
+        rows = connection.execute(
+            """
+            SELECT id, share_code, status, season_num, part_num, anime_type
+            FROM group_links
+            WHERE anime_name = ?
+              AND season_num = ?
+            ORDER BY id
+            """,
+            (key[0], key[1]),
+        ).fetchall()
+
+        stale = [
+            row for row in rows
+            if (row["part_num"] or "") != (key[2] or "")
+            and not self._key_has_uploads(
+                connection,
+                (key[0], key[1], row["part_num"] or ""),
+            )
+        ]
+        if len(stale) != 1:
+            return None
+
+        target = stale[0]
+        connection.execute(
+            """
+            UPDATE group_links
+            SET season_num = ?, part_num = ?, anime_type = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (key[1], key[2], key[3], target["id"]),
+        )
+        logger.info(
+            "R53: لینک فصل %s با کلید به‌روز (فصل/پارت) هم‌گام شد.",
+            target["share_code"],
+        )
+        return {"share_code": target["share_code"], "status": target["status"]}
+
+    def rekey_group_links(
+        self,
+        old_key: tuple,
+        new_key: tuple,
+    ) -> int:
+        """R53: جابه‌جایی کلیدِ لینک(های) فصل با **حفظ share_code**.
+
+        وقتی فصل/پارت/نامِ لینک‌ها ویرایش می‌شود و کلید قدیمی از uploads
+        خالی می‌شود، ردیف‌های group_links آن کلید به کلید جدید منتقل
+        می‌شوند؛ اگر کلید جدید از قبل کد داشته باشد، ردیف قدیمی هم به
+        همان کلید می‌چسبد (هر دو کد زنده می‌مانند — هیچ لینکی نمی‌میرد).
+        خروجی: تعداد ردیف‌های جابه‌جاشده.
+        """
+        old_key = self._group_key(*old_key)
+        new_key = self._group_key(*new_key)
+        if old_key == new_key:
+            return 0
+
+        moved = 0
+        with self.connect() as connection:
+            # اگر هنوز لینکی با کلید قدیمی در uploads هست، گروه قدیمی
+            # زنده است و نباید دست بخورد.
+            if self._key_has_uploads(connection, old_key):
+                return 0
+
+            rows = connection.execute(
+                """
+                SELECT id FROM group_links
+                WHERE anime_name = ?
+                  AND season_num = ?
+                  AND part_num = ?
+                  AND anime_type = ?
+                """,
+                old_key,
+            ).fetchall()
+            for row in rows:
+                connection.execute(
+                    """
+                    UPDATE group_links
+                    SET anime_name = ?, season_num = ?, part_num = ?,
+                        anime_type = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (*new_key, row["id"]),
+                )
+                moved += 1
+
+        if moved:
+            logger.info(
+                "R53: کلید %s لینک فصل به‌روز شد (کدها حفظ شدند).",
+                moved,
+            )
+        return moved
 
     def get_group_link(self, share_code: str) -> Optional[Dict[str, Any]]:
         code = (share_code or "").strip()
@@ -219,13 +349,17 @@ class GroupLinkMixin:
         return fixed
 
     def _heal_orphan_group_links(self) -> int:
-        """R26c: ردیف‌های لینکِ بی‌صاحب را به گروه واقعی وصل می‌کند.
+        """R26c/R53: ردیف‌های لینکِ بی‌صاحب را به گروه واقعی وصل می‌کند.
 
         «بی‌صاحب» = ردیفی که (نام، فصل، پارت) آن دیگر در `uploads` نیست
-        (مثلاً نام انیمه بعد از آپلود تغییر کرده است). اگر انیمه فقط **یک**
-        گروه داشته باشد، ردیف به آن هدایت می‌شود؛ اگر مقصد از قبل ردیف
-        داشته باشد، ردیف یتیم حذف می‌شود (کد مقصد می‌ماند).
-        خروجی: تعداد ردیف‌های اصلاح/حذف‌شده.
+        (مثلاً پارت بعد از آپلود اضافه/عوض شده است). قواعد R53:
+        ۱) اگر همان (نام، فصل) فقط **یک** واریانتِ پارت در uploads داشته
+           باشد (مثلاً «بدون پارت» ⇒ «پارت 1») ⇒ ردیف با **حفظ کد** به
+           همان واریانت می‌رود — حتی اگر انیمه چند فصل/پارت داشته باشد.
+        ۲) وگرنه اگر کل انیمه فقط یک گروه داشته باشد ⇒ همان (رفتار قبلی).
+        در برخورد با کد مقصد، ردیف یتیم هم به کلید مقصد می‌چسبد و **حذف
+        نمی‌شود** (چند کد برای یک کلید مجاز است — R53).
+        خروجی: تعداد ردیف‌های اصلاح‌شده.
         """
         changed = 0
 
@@ -244,6 +378,38 @@ class GroupLinkMixin:
             ).fetchall()
 
             for row in orphans:
+                # --- قانون ۱ (R53): همان فصل، تک‌واریانتِ پارت ---
+                same_season = connection.execute(
+                    """
+                    SELECT COALESCE(part_num, '') AS part_num,
+                           COALESCE(anime_type, '') AS anime_type
+                    FROM uploads
+                    WHERE anime_name = ?
+                      AND COALESCE(season_num, '') = ?
+                    GROUP BY 1, 2
+                    """,
+                    (row["anime_name"], row["season_num"]),
+                ).fetchall()
+
+                if len(same_season) == 1:
+                    target = same_season[0]
+                    connection.execute(
+                        """
+                        UPDATE group_links
+                        SET part_num = ?, anime_type = ?,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        """,
+                        (
+                            target["part_num"],
+                            target["anime_type"],
+                            row["id"],
+                        ),
+                    )
+                    changed += 1
+                    continue
+
+                # --- قانون ۲ (قبلی): کل انیمه فقط یک گروه دارد ---
                 targets = connection.execute(
                     """
                     SELECT COALESCE(season_num, '') AS season_num,
@@ -260,39 +426,20 @@ class GroupLinkMixin:
                     continue
 
                 target = targets[0]
-                taken = connection.execute(
+                connection.execute(
                     """
-                    SELECT id FROM group_links
-                    WHERE anime_name = ? AND season_num = ?
-                      AND part_num = ? AND id <> ?
+                    UPDATE group_links
+                    SET season_num = ?, part_num = ?, anime_type = ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
                     """,
                     (
-                        row["anime_name"],
                         target["season_num"],
                         target["part_num"],
+                        target["anime_type"],
                         row["id"],
                     ),
-                ).fetchone()
-
-                if taken:
-                    connection.execute(
-                        "DELETE FROM group_links WHERE id = ?", (row["id"],)
-                    )
-                else:
-                    connection.execute(
-                        """
-                        UPDATE group_links
-                        SET season_num = ?, part_num = ?, anime_type = ?,
-                            updated_at = CURRENT_TIMESTAMP
-                        WHERE id = ?
-                        """,
-                        (
-                            target["season_num"],
-                            target["part_num"],
-                            target["anime_type"],
-                            row["id"],
-                        ),
-                    )
+                )
                 changed += 1
 
         if changed:
@@ -346,11 +493,13 @@ class GroupLinkMixin:
     # دادهٔ پنل کاربر
     # ------------------------------------------------------------------
     def _resolve_scope(self, group: Dict[str, Any]) -> Dict[str, Any]:
-        """R26c: اگر (نام، فصل، پارت) این ردیف در uploads چیزی نداشت،
-        نزدیک‌ترین گروهِ همان انیمه را برمی‌گرداند.
+        """R26c/R53: اگر (نام، فصل، پارت) این ردیف در uploads چیزی نداشت،
+        نزدیک‌ترین گروهِ امن را برمی‌گرداند.
 
-        فقط وقتی که آن انیمه **دقیقاً یک** گروه (فصل/پارت) در uploads
-        داشته باشد — تا هرگز فایل‌های فصل دیگری به کاربر نشان داده نشود.
+        R53 — اولویت با **همان فصل** است: اگر این (نام، فصل) فقط یک
+        واریانتِ پارت در uploads داشته باشد (مثلاً پارت بعد از ساخت لینک
+        اضافه شده باشد) همان انتخاب می‌شود — حتی اگر انیمه چند فصل/پارت
+        داشته باشد. وگرنه مثل قبل: فقط وقتی کل انیمه دقیقاً یک گروه دارد.
         """
         name = group.get("anime_name") or ""
         season = group.get("season_num") or ""
@@ -369,6 +518,34 @@ class GroupLinkMixin:
 
             if count:
                 return group
+
+            # R53: همان فصل، تک‌واریانتِ پارت (مثلاً «پارت ندارد» ⇒ «پارت 1»)
+            same_season = connection.execute(
+                """
+                SELECT
+                    COALESCE(part_num, '') AS part_num,
+                    COALESCE(anime_type, '') AS anime_type
+                FROM uploads
+                WHERE anime_name = ?
+                  AND COALESCE(season_num, '') = ?
+                GROUP BY 1, 2
+                """,
+                (name, season),
+            ).fetchall()
+
+            if len(same_season) == 1:
+                fixed = dict(group)
+                fixed["part_num"] = same_season[0]["part_num"]
+                if same_season[0]["anime_type"]:
+                    fixed["anime_type"] = same_season[0]["anime_type"]
+                logger.warning(
+                    "لینک فصل %s: پارت %r در uploads نبود؛ همان فصل با "
+                    "پارت %r نشان داده شد (اطلاعات به‌روز شد).",
+                    group.get("share_code"),
+                    part,
+                    fixed["part_num"],
+                )
+                return fixed
 
             rows = connection.execute(
                 """

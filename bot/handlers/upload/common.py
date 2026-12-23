@@ -8,7 +8,7 @@ import uuid
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes, ConversationHandler
-from typing import Any, List
+from typing import Any, List, Optional
 
 from ...config import config
 from ...constants import (
@@ -43,6 +43,10 @@ from ...keyboards import (
 )
 from ...utils import (
     PANEL_MSG_KEY,
+    is_other_season_name,  # R53
+    normalize_other_season,  # R53
+    season_part_text,  # R53
+    unique_number_suffix,  # R53
     build_download_link,
     get_default_channel_chat_id,
     go_to_main_menu,
@@ -78,6 +82,21 @@ _SEASON_TEXT_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .:_/()-]*$")
 EPISODE_QUESTION_TEXT = (
     "قسمت یا محدودهٔ قسمت‌ها را وارد کن. " + EPISODE_IDS_HINT
 )
+
+# R54: برای فرعی‌ها (OVA/ONA/Special/Spin-off) کد قسمت هم می‌تواند
+# غیرعددی باشد (مثلاً 20.5 یا 19R — درخواست کاربر)؛ متن سؤال هم همین
+# را می‌گوید تا کاربر بداند فقط عدد لازم نیست.
+OTHER_EPISODE_QUESTION_TEXT = (
+    "قسمت یا کد قسمت را وارد کن. "
+    "عدد یا بازه (مثلاً 2 یا 1-12) یا کدی مثل 20.5 یا 19R."
+)
+
+
+def episode_question_text_for(season: Optional[str]) -> str:
+    """R54: متن سؤال قسمت بر اساس فصل — فرعی ⇒ راهنمای کد غیرعددی."""
+    if is_other_season_name(season):
+        return OTHER_EPISODE_QUESTION_TEXT
+    return EPISODE_QUESTION_TEXT
 
 
 # ============================================================================
@@ -187,15 +206,17 @@ def is_other_season(season) -> bool:
 
 def _part_question_text(season_display: str, is_other: bool = False) -> str:
     # R17: برای سایر‌فصل‌ها به‌جای پارت، «شماره» پرسیده می‌شود
+    # R53: عنوان «فرعی» به‌جای «فصل» برای OVA/ONA/Special/Spin-off
     question = "شماره چند هست؟" if is_other else "پارت چند هست؟"
-    return f"✅ فصل: {season_display}\n\n{question}"
+    head = "فرعی" if is_other else "فصل"
+    return f"✅ {head}: {season_display}\n\n{question}"
 
 
 # R19: متن سؤال «سینمایی چندم» — مشترک بین هر دو مسیر (هویت و next_ep)
 MOVIE_QUESTION_TEXT = (
     "سینمایی چندم هست؟\n"
-    "(یکی از دکمه‌ها را بزن یا عدد تایپ کن — اگر شماره ندارد "
-    "«➖ شماره ندارد» را بزن)"
+    "(یکی از دکمه‌ها را بزن یا عدد/برچسب کوتاه تایپ کن — مثلاً 4 یا "
+    "«ویژه» — اگر شماره ندارد «➖ شماره ندارد» را بزن)"
 )
 
 
@@ -207,6 +228,157 @@ async def _send_movie_question(target: Any, context: Any = None) -> None:
     if context is not None:
         register_panel_message(context, sent.message_id)
         set_question_message(context, sent.message_id)
+
+
+# ============================================================================
+# R53 — شماره‌گذاری آزاد سینمایی/فرعی + تشخیص برخورد شماره
+# ============================================================================
+
+# برچسب آزاد کوتاه: عدد/حروف (فارسی یا انگلیسی) + فاصله/خط تیره/نقطه
+_FREE_NUMBER_PATTERN = re.compile(
+    r"^[0-9A-Za-z\u0600-\u06FF][0-9A-Za-z\u0600-\u06FF ._/()-]*$"
+)
+
+
+def is_valid_free_number(text: str) -> bool:
+    """R53: شمارهٔ آزاد معتبر است؟ (عدد یا برچسب کوتاه حداکثر ۲۰ کاراکتر)."""
+    value = (text or "").strip()
+    if not value or len(value) > 20:
+        return False
+    return bool(_FREE_NUMBER_PATTERN.match(value))
+
+
+def _movie_existing_numbers(context) -> List[str]:
+    """R53: شماره‌های فعلیِ سینمایی‌های همین انیمه (برای تشخیص برخورد)."""
+    name = context.user_data.get("anime_name") or ""
+    try:
+        groups = db.get_upload_groups(name)
+    except Exception:      # noqa: BLE001 — برخوردیابی نباید فلو را بشکند
+        logger.exception("خواندن گروه‌های انیمه برای برخورد شماره ناموفق بود")
+        return []
+    return [
+        (group.get("season_num") or "").strip()
+        for group in groups
+        if group.get("is_cinema")
+    ]
+
+
+def movie_number_collision(context, num: str) -> int:
+    """R53: چند لینک با همین شمارهٔ سینمایی از قبل هست؟ (۰ = بدون برخورد)."""
+    target = (num or "").strip()
+    existing = _movie_existing_numbers(context)
+    if target not in existing:
+        return 0
+    name = context.user_data.get("anime_name") or ""
+    for group in db.get_upload_groups(name):
+        if group.get("is_cinema") and (group.get("season_num") or "").strip() == target:
+            return int(group.get("links") or 0)
+    return 1
+
+
+def other_number_collision(context, season: str, num: str) -> int:
+    """R53: چند لینک با همین (فرعی، شماره) از قبل هست؟ (۰ = بدون برخورد)."""
+    name = context.user_data.get("anime_name") or ""
+    target = (num or "").strip()
+    try:
+        groups = db.get_upload_groups(name)
+    except Exception:      # noqa: BLE001
+        logger.exception("خواندن گروه‌های انیمه برای برخورد شماره ناموفق بود")
+        return 0
+    for group in groups:
+        if group.get("is_cinema"):
+            continue
+        if (group.get("season_num") or "").strip().lower() != (season or "").strip().lower():
+            continue
+        if (group.get("part_num") or "").strip() == target:
+            return int(group.get("links") or 0)
+    return 0
+
+
+def other_existing_numbers(context, season: str) -> List[str]:
+    """R53: شماره‌های فعلیِ یک فرعی خاص (مثلاً همهٔ OVAها)."""
+    name = context.user_data.get("anime_name") or ""
+    try:
+        groups = db.get_upload_groups(name)
+    except Exception:      # noqa: BLE001
+        return []
+    result = []
+    for group in groups:
+        if group.get("is_cinema"):
+            continue
+        if (group.get("season_num") or "").strip().lower() != (season or "").strip().lower():
+            continue
+        result.append((group.get("part_num") or "").strip())
+    return result
+
+
+async def ask_number_duplicate(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    kind: str,
+    season: str,
+    num: str,
+    links: int,
+) -> None:
+    """R53: سؤال «همان است یا جدا؟» هنگام برخورد شماره.
+
+    kind: "movie" یا "other". شمارهٔ درخواستی در user_data می‌ماند
+    (pending_number) تا با mdup:same / mdup:new ادامه پیدا کند.
+    """
+    from ...keyboards import ib
+
+    display = num if num else "بدون شماره"
+    if kind == "movie":
+        existing = _movie_existing_numbers(context)
+        new_num = unique_number_suffix(existing, num)
+        new_label = new_num if new_num else "بدون شماره"
+        text = Msg.NUMBER_DUP_MOVIE.format(label=display, links=links)
+        new_btn = Msg.NUMBER_DUP_NEW_MOVIE_BTN.format(label=new_label)
+    else:
+        existing = other_existing_numbers(context, season)
+        new_num = unique_number_suffix(existing, num)
+        new_label = new_num if new_num else "بدون شماره"
+        label = num if num else "بدون شماره"
+        text = Msg.NUMBER_DUP_OTHER.format(
+            season=season, label=label, links=links
+        )
+        new_btn = Msg.NUMBER_DUP_NEW_OTHER_BTN.format(label=new_label)
+
+    context.user_data["pending_number"] = {
+        "kind": kind,
+        "season": season,
+        "num": num,
+        "new_num": new_num,
+    }
+
+    keyboard = InlineKeyboardMarkup(
+        [
+            [
+                ib(
+                    Msg.NUMBER_DUP_SAME_BTN,
+                    callback_data="mdup:same",
+                    style="success",
+                )
+            ],
+            [
+                ib(
+                    new_btn,
+                    callback_data="mdup:new",
+                    style="primary",
+                )
+            ],
+        ]
+    )
+
+    if update.callback_query:
+        await update.callback_query.edit_message_text(
+            text, reply_markup=keyboard
+        )
+    else:
+        sent = await update.effective_message.reply_text(
+            text, reply_markup=keyboard
+        )
+        register_panel_message(context, sent.message_id)
 
 
 async def _ask_anime_name_for(

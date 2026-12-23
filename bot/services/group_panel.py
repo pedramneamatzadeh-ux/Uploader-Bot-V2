@@ -19,18 +19,26 @@ from ..constants import Msg
 from ..database import db
 from ..keyboards import ib
 from ..utils import (
+    format_quality,  # R52
+    is_other_season_name,  # R53
+    season_part_text,  # R53
     deletion_notice_text,
     format_anime_title,
     parse_id_list,
     schedule_delete,
     track_user,
 )
-from .delivery import build_final_text, keep_report_button, report_keyboard
+from .delivery import (
+    build_final_text,
+    copy_upload_message,
+    keep_report_button,
+    report_keyboard,
+)
 from .membership import get_not_joined_channels, send_join_prompt
 
 logger = logging.getLogger(__name__)
 
-EPISODES_PER_PAGE = 10
+EPISODES_PER_PAGE = 20  # R51: بیست بازهٔ قسمت در هر صفحه
 
 PANEL_KEY = "group_panel"   # وضعیت پنل در user_data
 
@@ -47,27 +55,36 @@ def _episode_sort_key(episode: str) -> tuple:
 
 
 def _group_title(group: Dict[str, Any]) -> str:
-    """عنوان یکدست گروه (همان قواعد نام ظاهری/فصل/پارت/سینمایی)."""
+    """R53: عنوان فارسی و صریحِ پنل کاربر.
+
+    ««X» — فصل 1 | پارت 1» / ««X» — OVA | 1» / ««X» — سینمایی شماره 2»
+    — پارت همیشه نوشته می‌شود (درخواست کاربر: «اونجا پارت رو ننوشته»)؛
+    برای فرعی‌ها به‌جای «پارت» فقط شماره می‌آید.
+    """
     anime_name = group.get("anime_name") or ""
     anime_type = group.get("anime_type") or ""
     is_cinema = anime_type == "سینمایی"
-    display = db.get_display_for(
-        anime_name,
-        group.get("season_num") or "",
-        group.get("part_num") or "",
-    ) or anime_name
+    season = group.get("season_num") or ""
+    part = group.get("part_num") or ""
+    display = db.get_display_for(anime_name, season, part) or anime_name
 
-    return format_anime_title(
-        display,
-        None if is_cinema else (group.get("season_num") or ""),
-        group.get("part_num") or "",
-        anime_type,
-        None,
-    )
+    if is_cinema:
+        return (
+            f"«{display}» — سینمایی شماره {season}"
+            if season
+            else f"«{display}» — سینمایی"
+        )
+    if is_other_season_name(season):
+        return f"«{display}» — {season_part_text(season, part)}"
+    text = f"«{display}» — فصل {season}" if season else f"«{display}»"
+    if part and part != "ندارد":
+        text += f" | پارت {part}"
+    return text
 
 
 def _episode_label(episode: str) -> str:
-    return f"قسمت {episode}" if episode else "قسمت نامشخص"
+    # R51: «قسمت» → «Episode» (درخواست کاربر)
+    return f"Episode {episode}" if episode else "Episode نامشخص"
 
 
 def _code_part(text: str) -> str:
@@ -89,6 +106,12 @@ def _panel_state(context: ContextTypes.DEFAULT_TYPE) -> Dict[str, Any]:
     return state if isinstance(state, dict) else {}
 
 
+def _is_recommended(quality: str) -> bool:
+    """R50: کیفیت‌های AV1/x265 «پیشنهادی» برچسب می‌خورند."""
+    q = (quality or "").lower()
+    return "av1" in q or "x265" in q
+
+
 def qualities_keyboard(
     group: Dict[str, Any],
     qualities: List[Dict[str, Any]],
@@ -98,11 +121,16 @@ def qualities_keyboard(
         quality = item.get("quality") or "نامشخص"
         # R35: تعداد **فایل/قسمتِ** هر کیفیت (مجموع بازه‌های پیام‌ها)،
         # نه تعداد لینک — درخواست کاربر
-        count = item.get("files") or item.get("episodes") or 0
+        # R51: شمارشِ قسمت از دکمه برداشته شد (ترکیب عدد/فارسی/انگلیسی
+        # در دکمه bidi را به‌هم می‌زد) — تعداد هر کیفیت در متن پیام است.
+        # R52: نمایش بریس + برچسب دقیق «720p [x265] پیشنهادی ⭐️» (درخواست کاربر).
+        label = format_quality(quality)
+        if _is_recommended(quality):
+            label += " پیشنهادی ⭐️"
         rows.append(
             [
                 ib(
-                    f"{quality} ({count} قسمت)",
+                    label,
                     callback_data=f"gp_q:{_code_part(quality)}",
                     style="primary",
                 )
@@ -121,21 +149,38 @@ def episodes_keyboard(
     episodes: List[Dict[str, Any]],
     page: int,
 ):
-    rows = []
-    for item in episodes:
+    # R51: صفحه‌بندی واقعی — فقط بازه‌های **همین صفحه** دکمه می‌شوند
+    # (قبلاً همهٔ بازه‌ها روی هر صفحه تکرار می‌شدند و «صفحه بعد»
+    # بی‌معنی بود — همهٔ صفحه‌ها یک چیز بودند).
+    chunk = episodes[
+        page * EPISODES_PER_PAGE:(page + 1) * EPISODES_PER_PAGE
+    ]
+
+    # R50: پنج بازه یا بیشتر ⇒ هر ردیف دو دکمه.
+    # R52: با انگلیسی‌شدن برچسب‌ها («Episode»)، ترتیب از **چپ** —
+    # اولین بازه سمت چپ (چپ: Episode 1-10، راست: Episode 11-20) — درخواست کاربر.
+    two_per_row = len(episodes) >= 5
+    buttons = []
+    for item in chunk:
         episode = item.get("episode_range") or ""
         label = _episode_label(episode)
         if (item.get("links") or 0) > 1:
             label += f" ({item['links']} فایل)"
-        rows.append(
-            [
-                ib(
-                    label,
-                    callback_data=f"gp_e:{_code_part(episode)}",
-                    style="primary",
-                )
-            ]
+        buttons.append(
+            ib(
+                label,
+                callback_data=f"gp_e:{_code_part(episode)}",
+                style="primary",
+            )
         )
+
+    rows = []
+    if two_per_row:
+        for i in range(0, len(buttons), 2):
+            pair = buttons[i:i + 2]
+            rows.append(list(pair))  # R52: بدون معکوس — اولین بازه سمت چپ
+    else:
+        rows = [[btn] for btn in buttons]
 
     nav = []
     if page > 0:
@@ -172,10 +217,12 @@ def render_qualities(group: Dict[str, Any]) -> Optional[tuple]:
 
     lines = [f"🎬 {title}", f"📊 {len(qualities)} کیفیت"]
     if len(set(counts.values())) <= 1:
+        # R52: تعداد همهٔ کیفیت‌ها برابر است ⇒ فقط جمع کل (بدون تفکیک)
         lines.append(f"📺 {max_count} قسمت")
     else:
+        # R52: تعداد‌ها متفاوت‌اند ⇒ تفکیک کنار هر کیفیت (نمایش بریس)
         for quality, count in counts.items():
-            lines.append(f"  • {quality}: {count} قسمت")
+            lines.append(f"  • {format_quality(quality)}: {count} قسمت")
     lines += [
         "",
         "برای دریافت فایل‌ها یک کیفیت را انتخاب کن:",
@@ -209,8 +256,8 @@ def render_episodes(
     title = _group_title(group)
     lines = [
         f"🎬 {title}",
-        f"📹 کیفیت: {quality}",
-        f"📺 {len(episodes)} قسمت" + (f" · صفحه {page + 1}/{pages}" if pages > 1 else ""),
+        f"📹 کیفیت: {format_quality(quality)}",  # R52
+        f"📺 {len(episodes)} بازه قسمت" + (f" · صفحه {page + 1}/{pages}" if pages > 1 else ""),
         "",
         "برای دریافت فایل‌ها یک قسمت را انتخاب کن:",
     ]
@@ -599,10 +646,9 @@ async def send_episode_files(
         for msg_id in msg_ids:
             for attempt in (1, 2):
                 try:
-                    copied = await context.bot.copy_message(
-                        chat_id=chat_id,
-                        from_chat_id=from_chat_id,
-                        message_id=msg_id,
+                    copied = await copy_upload_message(
+                        context.bot, chat_id, from_chat_id, msg_id,
+                        upload_data=upload_data,  # R55: متغیرهای کپشن
                     )
                     file_ids.append(copied.message_id)
                     sent_count += 1

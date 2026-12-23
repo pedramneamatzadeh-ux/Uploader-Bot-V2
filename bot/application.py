@@ -65,6 +65,8 @@ from .constants import (
     SETTINGS_ADMIN,
     SETTINGS_CHANNEL,
     SETTINGS_DB_CHAT,
+    SETTINGS_API_URL,
+    SETTINGS_CAPTION_TEXT,
     SETTINGS_SUMMARY_PHOTO_CHAT,
     SETTINGS_DB_NAME,
     SETTINGS_DURATION,
@@ -167,6 +169,8 @@ from .handlers.settings import (
     receive_channel_input,
     receive_db_chat_input,
     receive_db_name_input,
+    receive_api_url_input,
+    receive_caption_text_input,
     receive_summary_photo_chat,
     receive_duration_input,
     settings_callback,
@@ -220,21 +224,24 @@ def _build_upload_conversation() -> ConversationHandler:
             ],
             MOVIE_NUM: [
                 CallbackQueryHandler(
-                    movie_num_callback, pattern=r"^(mn:\d+|mn:none)$"
+                    movie_num_callback,
+                    # R53: mdup = پاسخ «همان است یا جدا؟»
+                    pattern=r"^(mn:\d+|mn:none|mdup:same|mdup:new)$"
                 ),
                 MessageHandler(filters.TEXT & ~filters.COMMAND, receive_movie_num),
             ],
             SEASON_NUM: [
                 CallbackQueryHandler(
                     season_callback,
-                    pattern=r"^(sn:\d+|sn:other|sn_back|sn_other:[A-Za-z]+)$",
+                    # R53: sn_other مقدار فارسی («Spin-off») هم می‌گیرد
+                    pattern=r"^(sn:\d+|sn:other|sn_back|sn_other:.+)$",
                 ),
                 MessageHandler(filters.TEXT & ~filters.COMMAND, receive_season_num),
             ],
             PART_NUM: [
                 CallbackQueryHandler(
                     part_callback,
-                    pattern=r"^(pn:\d+|pn:none)$",
+                    pattern=r"^(pn:\d+|pn:none|mdup:same|mdup:new)$",
                 ),
                 MessageHandler(filters.TEXT & ~filters.COMMAND, receive_part_num),
             ],
@@ -652,6 +659,22 @@ def _build_settings_conversation() -> ConversationHandler:
                 ),
                 _st_callback(),
             ],
+            # R45: آدرس عمومی API
+            SETTINGS_API_URL: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    receive_api_url_input,
+                ),
+                _st_callback(),
+            ],
+            # R55: متن کپشن سفارشی فایل‌ها
+            SETTINGS_CAPTION_TEXT: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    receive_caption_text_input,
+                ),
+                _st_callback(),
+            ],
         },
         fallbacks=[
             MessageHandler(
@@ -804,6 +827,21 @@ def build_application() -> Application:
 
     # R37: مکالمهٔ گزارش‌دهنده (نوشتن / ثبت / انصراف)
     application.add_handler(_build_report_detail_conversation())
+
+    # R50: «✅ ثبت توضیح» و «❌ انصراف» حتی **بیرون** از مکالمه هم کار
+    # کنند (مثلاً انصراف از همان پیام اولِ درخواست ادمین). قبلاً فقط
+    # داخل state مکالمه match می‌شدند و بیرون از آن به «پنل بسته شده»
+    # می‌رسیدند. ثبت‌شده بعد از مکالمه تا مسیر داخل مکالمه دست‌نخورده بماند.
+    application.add_handler(
+        CallbackQueryHandler(
+            report_more_save, pattern=r"^report_more_save:\d+$"
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            report_more_cancel, pattern=r"^report_more_cancel:\d+$"
+        )
+    )
 
     upload_conv = _build_upload_conversation()
     ongoing_conv = _build_ongoing_conversation(quality_pattern)

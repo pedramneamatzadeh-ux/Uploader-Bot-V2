@@ -34,6 +34,8 @@ from ...utils import (
     fmt_tehran,
     get_database_name,
     go_to_main_menu,
+    is_other_season_name,
+    normalize_digits,
     normalize_id_list_text,
     normalize_optional_text,
     parse_range,
@@ -370,8 +372,25 @@ async def handle_edit_input(
         await show_link_detail(chat_id, context, session_id)
         return MANAGE_DETAIL
 
+    free_episode = None
     if field == "episode":
         valid, error = validate_episode_input(text)
+        if not valid:
+            # R54: ویرایش قسمتِ لینک‌های فرعی — کد غیرعددی (20.5 / 19R)
+            # هم مجاز است (درخواست کاربر)؛ سریالی عادی دست‌نخورده.
+            edit_link = db.get_upload_by_id(session_id)
+            if is_other_season_name(
+                (edit_link or {}).get("season_num") or ""
+            ):
+                # import تنبل — پرهیز از حلقهٔ ماژولی با پکیج آپلود
+                from ..upload.common import is_valid_free_number
+
+                free = (
+                    " ".join(normalize_digits(text).split()).replace("٫", ".")
+                )
+                if is_valid_free_number(free):
+                    valid, error = True, ""
+                    free_episode = free
     elif field == "channel":
         valid, error = validate_channel_input(text)
     else:
@@ -384,8 +403,12 @@ async def handle_edit_input(
         return MANAGE_EDIT
 
     if field in ("channel", "episode"):
-        # R22: یکدست‌سازی فهرست آیدی‌ها/قسمت‌ها هنگام ذخیره
-        text = normalize_id_list_text(text)
+        if free_episode is not None:
+            # R54: برچسب آزاد فرعی — فاصله‌های داخلی حفظ می‌شود
+            text = free_episode
+        else:
+            # R22: یکدست‌سازی فهرست آیدی‌ها/قسمت‌ها هنگام ذخیره
+            text = normalize_id_list_text(text)
     elif field == "part":
         text = normalize_optional_text(text)
     elif field == "season":

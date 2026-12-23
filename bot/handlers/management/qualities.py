@@ -31,6 +31,7 @@ from ...keyboards import (
     main_menu_for,
 )
 from ...utils import (
+    format_quality,  # R52
     build_download_link,
     fmt_tehran,
     get_database_name,
@@ -94,7 +95,7 @@ async def show_quality_list(
         lines = []
         for idx, row in enumerate(rows):
             icon = "🟢" if row.get("status") == "active" else "🔴"
-            label = row.get("quality") or "نامشخص"
+            label = format_quality(row.get("quality") or "نامشخص")  # R52
 
             if quality_counts[row.get("quality")] > 1:
                 label += f" | {row.get('channel_msg_range')}"
