@@ -8,6 +8,8 @@
 فعلاً: پنل 📥 درخواست‌های انیمه (فهرست با فیلتر وضعیت، جزئیات،
 انجام‌شدن با لینک اختیاری فصل یا لینک پست کانال، رد کردن،
 اطلاع خودکار به کاربر). دکمه‌ی حذف درخواست عمداً وجود ندارد.
+پشتیبانی (ب۴): فهرست تیکت‌ها با فیلتر وضعیت، پاسخ‌دادن با ثبت نام
+ادمین پاسخ‌دهنده (روی پیام کاربر فقط نام ادمین می‌آید) و بستن تیکت.
 """
 
 import html
@@ -22,7 +24,14 @@ from telegram.ext import ContextTypes, ConversationHandler
 
 from ..constants import YUNA_ADMIN_PANEL
 from ..database import db
-from ..database.yuna import REQUEST_DONE, REQUEST_PENDING, REQUEST_REJECTED
+from ..database.yuna import (
+    REQUEST_DONE,
+    REQUEST_PENDING,
+    REQUEST_REJECTED,
+    SUPPORT_ANSWERED,
+    SUPPORT_CLOSED,
+    SUPPORT_OPEN,
+)
 from ..decorators import admin_only
 from ..keyboards import ib
 from ..utils import (
@@ -39,6 +48,8 @@ logger = logging.getLogger(__name__)
 
 ADMIN_PENDING_KEY = "yuna_admin_pending"
 ADMIN_VIEW_KEY = "yuna_admin_req_view"
+ADMIN_SUP_PENDING_KEY = "yuna_admin_sup_pending"
+ADMIN_SUP_VIEW_KEY = "yuna_admin_sup_view"
 PAGE_SIZE = 5
 PENDING_TTL = 300
 
@@ -52,6 +63,22 @@ _STATUS_ICONS = {
     REQUEST_DONE: "✅",
     REQUEST_REJECTED: "❌",
 }
+_SUP_LABELS = {
+    SUPPORT_OPEN: "⏳ باز",
+    SUPPORT_ANSWERED: "✅ پاسخ داده شد",
+    SUPPORT_CLOSED: "🔒 بسته",
+}
+_SUP_ICONS = {
+    SUPPORT_OPEN: "⏳",
+    SUPPORT_ANSWERED: "✅",
+    SUPPORT_CLOSED: "🔒",
+}
+_SUP_FILTERS = (
+    ("open", "⏳ باز", SUPPORT_OPEN),
+    ("answered", "✅ پاسخ‌داده", SUPPORT_ANSWERED),
+    ("closed", "🔒 بسته", SUPPORT_CLOSED),
+    ("all", "همه", None),
+)
 # (توکن کال‌بک، برچسب دکمه، وضعیت دیتابیس)
 _FILTERS = (
     ("pending", "⏳ باز", REQUEST_PENDING),
@@ -128,15 +155,20 @@ def _admin_display_name(user) -> str:
 # ---------------------------------------------------------------------------
 # هاب 🌿 یونا
 # ---------------------------------------------------------------------------
-def hub_keyboard(open_requests: int) -> InlineKeyboardMarkup:
+def hub_keyboard(
+    open_requests: int, open_tickets: int = 0
+) -> InlineKeyboardMarkup:
     req_label = (
         f"📥 درخواست انیمه ⏳{open_requests}" if open_requests else "📥 درخواست انیمه"
+    )
+    sup_label = (
+        f"🛟 پشتیبانی ⏳{open_tickets}" if open_tickets else "🛟 پشتیبانی"
     )
     return InlineKeyboardMarkup(
         [
             [
                 ib(req_label, callback_data="yadmin:reqs:pending:0", style="primary"),
-                ib("🛟 پشتیبانی", callback_data="yadmin:sup_soon", style="primary"),
+                ib(sup_label, callback_data="yadmin:sups:open:0", style="success"),
             ],
             [ib("🏠 بازگشت به منوی اصلی", callback_data="yadmin:back_main")],
         ]
@@ -149,8 +181,11 @@ async def _render_hub(
     message_id: Optional[int] = None,
 ) -> None:
     open_count = db.count_anime_requests(REQUEST_PENDING)
+    open_tickets = db.count_support_tickets(SUPPORT_OPEN)
     text = "🌿 <b>بخش یونا</b>\n\nگزینه‌ای را انتخاب کنید:"
-    await _render(context, chat_id, text, hub_keyboard(open_count), message_id)
+    await _render(
+        context, chat_id, text, hub_keyboard(open_count, open_tickets), message_id
+    )
 
 
 @admin_only
@@ -405,6 +440,237 @@ async def _notify_user(
         logger.debug("اطلاع نتیجه درخواست به کاربر نرسید", exc_info=True)
 
 
+# ---------------------------------------------------------------------------
+# پشتیبانی 🛟 (فاز ب۴): فهرست، جزئیات، پاسخ‌دادن و بستن تیکت
+# ---------------------------------------------------------------------------
+def _sup_view(context: ContextTypes.DEFAULT_TYPE) -> Dict[str, Any]:
+    try:
+        view = context.user_data.get(ADMIN_SUP_VIEW_KEY)
+    except (AttributeError, TypeError):
+        view = None
+    if not isinstance(view, dict) or view.get("filter") not in {
+        token for token, _, _ in _SUP_FILTERS
+    }:
+        view = {"filter": "open", "page": 0}
+    return view
+
+
+def _set_sup_view(
+    context: ContextTypes.DEFAULT_TYPE, filter_token: str, page: int
+) -> None:
+    try:
+        context.user_data[ADMIN_SUP_VIEW_KEY] = {
+            "filter": filter_token,
+            "page": max(0, page),
+        }
+    except (AttributeError, TypeError):
+        pass
+
+
+def _sup_list_keyboard(
+    rows: list, filter_token: str, page: int, pages: int
+) -> InlineKeyboardMarkup:
+    keyboard = []
+    for row in rows:
+        icon = _SUP_ICONS.get(str(row.get("status") or ""), "•")
+        label = f"{icon} #{row.get('id')} {_short(row.get('text'), 32)}"
+        keyboard.append(
+            [ib(label, callback_data=f"yadmin:sup:{row.get('id')}", style="primary")]
+        )
+    filter_buttons = [
+        ib(
+            label,
+            callback_data=f"yadmin:sups:{token}:0",
+            style="success" if token == filter_token else "primary",
+        )
+        for token, label, _ in _SUP_FILTERS
+    ]
+    keyboard.append(filter_buttons[:2])
+    keyboard.append(filter_buttons[2:])
+    if pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(
+                ib("⬅️ قبلی", callback_data=f"yadmin:sups:{filter_token}:{page - 1}")
+            )
+        if page + 1 < pages:
+            nav.append(
+                ib("بعدی ➡️", callback_data=f"yadmin:sups:{filter_token}:{page + 1}")
+            )
+        if nav:
+            keyboard.append(nav)
+    keyboard.append(
+        [
+            ib("🌿 بخش یونا", callback_data="yadmin:home"),
+            ib("🏠 منوی اصلی", callback_data="yadmin:back_main"),
+        ]
+    )
+    return InlineKeyboardMarkup(keyboard)
+
+
+async def _render_support_list(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    filter_token: str,
+    page: int,
+    message_id: Optional[int] = None,
+) -> None:
+    if filter_token not in {token for token, _, _ in _SUP_FILTERS}:
+        filter_token = "open"
+    status = next(
+        (s for token, _, s in _SUP_FILTERS if token == filter_token),
+        SUPPORT_OPEN,
+    )
+    total = db.count_support_tickets(status)
+    pages = total_pages(total, PAGE_SIZE)
+    page = min(max(0, page), pages - 1)
+    _set_sup_view(context, filter_token, page)
+    rows = db.list_support_tickets(status, PAGE_SIZE, page * PAGE_SIZE)
+
+    lines = [
+        "🛟 <b>پشتیبانی — تیکت‌ها</b>",
+        f"⏳ باز: {db.count_support_tickets(SUPPORT_OPEN)}"
+        f" • ✅ پاسخ‌داده: {db.count_support_tickets(SUPPORT_ANSWERED)}"
+        f" • 🔒 بسته: {db.count_support_tickets(SUPPORT_CLOSED)}",
+        "",
+    ]
+    if rows:
+        for row in rows:
+            label = _SUP_LABELS.get(
+                str(row.get("status") or ""), str(row.get("status") or "")
+            )
+            lines.append(
+                f"#{row.get('id')} — {label}"
+                f" • 👤 {html.escape(_requester_label(row))}"
+                f" • 🕐 {fmt_tehran(row.get('created_at'))}"
+            )
+            lines.append(
+                f"💬 {html.escape(_short(row.get('text'), 90))}"
+            )
+    else:
+        lines.append("تیکتی در این فیلتر نیست 🌿")
+    if pages > 1:
+        lines.append(f"\nصفحه {page + 1}/{pages}")
+
+    await _render(
+        context,
+        chat_id,
+        "\n".join(lines),
+        _sup_list_keyboard(rows, filter_token, page, pages),
+        message_id,
+    )
+
+
+def _sup_detail_text(row: Dict[str, Any]) -> str:
+    status = str(row.get("status") or "")
+    lines = [
+        f"🛟 <b>تیکت #{row.get('id')}</b>",
+        "",
+        f"👤 {html.escape(_requester_label(row))}",
+        f"🕐 ثبت: {fmt_tehran(row.get('created_at'))}",
+        f"وضعیت: {_SUP_LABELS.get(status, status)}",
+        "",
+        "💬 پیام کاربر:",
+        html.escape(str(row.get("text") or "")),
+    ]
+    if row.get("reply_text"):
+        lines.append("")
+        lines.append(
+            f"✍️ پاسخ {html.escape(str(row.get('replied_by_name') or 'تیم'))}:"
+        )
+        lines.append(html.escape(str(row.get("reply_text"))))
+        lines.append(f"🕐 {fmt_tehran(row.get('replied_at'))}")
+    return "\n".join(lines)
+
+
+def _sup_detail_keyboard(row: Dict[str, Any]) -> InlineKeyboardMarkup:
+    keyboard = []
+    status = str(row.get("status") or "")
+    if status == SUPPORT_OPEN:
+        keyboard.append(
+            [
+                ib(
+                    "✍️ پاسخ دادن",
+                    callback_data=f"yadmin:sup_reply:{row.get('id')}",
+                    style="primary",
+                ),
+                ib(
+                    "❌ بستن تیکت",
+                    callback_data=f"yadmin:sup_close:{row.get('id')}",
+                    style="danger",
+                ),
+            ]
+        )
+    elif status == SUPPORT_ANSWERED:
+        keyboard.append(
+            [
+                ib(
+                    "❌ بستن تیکت",
+                    callback_data=f"yadmin:sup_close:{row.get('id')}",
+                    style="danger",
+                )
+            ]
+        )
+    keyboard.append(
+        [
+            ib("🔙 فهرست تیکت‌ها", callback_data="yadmin:sups_back"),
+            ib("🌿 بخش یونا", callback_data="yadmin:home"),
+        ]
+    )
+    return InlineKeyboardMarkup(keyboard)
+
+
+async def _render_support_detail(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    ticket_id: int,
+    message_id: Optional[int] = None,
+) -> None:
+    row = db.get_support_ticket(ticket_id)
+    if not row:
+        text = "این تیکت پیدا نشد 🌿"
+        markup = InlineKeyboardMarkup(
+            [
+                [
+                    ib("🔙 فهرست تیکت‌ها", callback_data="yadmin:sups_back"),
+                    ib("🌿 بخش یونا", callback_data="yadmin:home"),
+                ]
+            ]
+        )
+        await _render(context, chat_id, text, markup, message_id)
+        return
+    await _render(
+        context, chat_id, _sup_detail_text(row), _sup_detail_keyboard(row), message_id
+    )
+
+
+async def _notify_user_ticket(
+    context: ContextTypes.DEFAULT_TYPE,
+    row: Dict[str, Any],
+    kind: str,
+) -> None:
+    """اطلاع تیکت به کاربر؛ فقط نام ادمین پاسخ‌دهنده روی جواب می‌آید.
+
+    هیچ اطلاعات تماس/اکانتی نمایش داده نمی‌شود (تصمیم مالک).
+    """
+    if kind == SUPPORT_ANSWERED:
+        admin_name = str(row.get("replied_by_name") or "").strip()
+        head = pick_text("support_answered")
+        text = f"{head}\n\n🎬 سؤال تو:\n{_short(row.get('text'), 300)}"
+        if admin_name:
+            text += f"\n\n🧑‍💼 پاسخ {admin_name}:\n{row.get('reply_text') or ''}"
+        else:
+            text += f"\n\n🧑‍💼 پاسخ تیم:\n{row.get('reply_text') or ''}"
+    elif kind == SUPPORT_CLOSED:
+        text = pick_text("support_closed")
+    else:
+        return
+    try:
+        await context.bot.send_message(row.get("user_id"), text)
+    except TelegramError:
+        logger.debug("اطلاع تیکت پشتیبانی به کاربر نرسید", exc_info=True)
+
+
 # لینک پست کانال عمومی: https://t.me/<username>/<message_id>
 # (نسخه‌ی وب t.me/s/... هم پذیرفته و نرمال می‌شود؛ لینک خصوصی c/... رد است)
 _POST_URL_RE = re.compile(
@@ -444,6 +710,47 @@ async def handle_admin_pending_text(
 
     True یعنی متن مصرف شد؛ False یعنی پرامپت معلق نبود/منقضی شده است.
     """
+    # پرامپت پاسخ تیکت پشتیبانی (فاز ب۴) اول بررسی می‌شود
+    try:
+        sup_pending = context.user_data.get(ADMIN_SUP_PENDING_KEY)
+    except (AttributeError, TypeError):
+        sup_pending = None
+    if isinstance(sup_pending, dict):
+        if float(sup_pending.get("expires") or 0) < time.time():
+            context.user_data.pop(ADMIN_SUP_PENDING_KEY, None)
+        else:
+            message = update.effective_message
+            if not message or not (message.text or ""):
+                return True
+            reply_text = message.text.strip()
+            if not reply_text:
+                await message.reply_text(
+                    "پاسخ خالیه ✍️ یه چیزی بنویس یا انصراف رو بزن."
+                )
+                return True
+            context.user_data.pop(ADMIN_SUP_PENDING_KEY, None)
+            ticket_id = int(sup_pending.get("ticket_id") or 0)
+            row = db.get_support_ticket(ticket_id)
+            if row and str(row.get("status") or "") == SUPPORT_OPEN:
+                admin = update.effective_user
+                if db.answer_support_ticket(
+                    ticket_id,
+                    reply_text,
+                    admin_id=admin.id if admin else sup_pending.get("admin_id"),
+                    admin_name=_admin_display_name(admin),
+                ):
+                    answered_row = db.get_support_ticket(ticket_id) or row
+                    await _notify_user_ticket(
+                        context, answered_row, SUPPORT_ANSWERED
+                    )
+                    await _render_support_detail(
+                        context,
+                        sup_pending.get("chat_id"),
+                        ticket_id,
+                        sup_pending.get("message_id"),
+                    )
+            return True
+
     try:
         pending = context.user_data.get(ADMIN_PENDING_KEY)
     except (AttributeError, TypeError):
@@ -545,6 +852,15 @@ async def handle_yuna_admin_callback(
         chat_id = query.from_user.id
     message_id = getattr(qmessage, "message_id", None) if qmessage else None
 
+    # هر کال‌بکِ خارج از پرامپت خودش، پرامپت معلق ادمین را لغو می‌کند
+    try:
+        if not data.startswith("yadmin:req_done:"):
+            context.user_data.pop(ADMIN_PENDING_KEY, None)
+        if not data.startswith("yadmin:sup_reply:"):
+            context.user_data.pop(ADMIN_SUP_PENDING_KEY, None)
+    except (AttributeError, TypeError):
+        pass
+
     if data == "yadmin:home":
         await _answer(query)
         await _render_hub(context, chat_id, message_id)
@@ -564,8 +880,91 @@ async def handle_yuna_admin_callback(
         await go_to_main_menu(context, chat_id)
         return ConversationHandler.END
 
-    if data == "yadmin:sup_soon":
-        await _answer(query, "🛟 پشتیبانی در ب۴ می‌آید 🌿")
+    # --- پشتیبانی (فاز ب۴) ---
+    if data.startswith("yadmin:sups:"):
+        await _answer(query)
+        parts = data.split(":")
+        filter_token = parts[2] if len(parts) > 2 else "open"
+        try:
+            page = int(parts[3]) if len(parts) > 3 else 0
+        except ValueError:
+            page = 0
+        await _render_support_list(
+            context, chat_id, filter_token, page, message_id
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data == "yadmin:sups_back":
+        await _answer(query)
+        view = _sup_view(context)
+        await _render_support_list(
+            context, chat_id, view.get("filter", "open"),
+            int(view.get("page") or 0), message_id,
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:sup_reply:"):
+        ticket_id = _id_from(data, "yadmin:sup_reply:")
+        if ticket_id is None:
+            await _answer(query)
+            return YUNA_ADMIN_PANEL
+        row = db.get_support_ticket(ticket_id)
+        if not row or str(row.get("status") or "") != SUPPORT_OPEN:
+            await _answer(query, "این تیکت قبلاً رسیدگی شده 🌿", alert=True)
+            await _render_support_detail(context, chat_id, ticket_id, message_id)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        try:
+            context.user_data[ADMIN_SUP_PENDING_KEY] = {
+                "ticket_id": ticket_id,
+                "admin_id": query.from_user.id,
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "expires": time.time() + PENDING_TTL,
+            }
+        except (AttributeError, TypeError):
+            pass
+        text = (
+            f"✍️ پاسخ تیکت #{ticket_id} "
+            f"({html.escape(_requester_label(row))}):\n\n"
+            f"💬 {html.escape(_short(row.get('text'), 300))}\n\n"
+            "متن پاسخ را بفرست:"
+        )
+        markup = InlineKeyboardMarkup(
+            [
+                [
+                    ib(
+                        "❌ انصراف",
+                        callback_data=f"yadmin:sup:{ticket_id}",
+                        style="danger",
+                    )
+                ]
+            ]
+        )
+        await _render(context, chat_id, text, markup, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:sup_close:"):
+        ticket_id = _id_from(data, "yadmin:sup_close:")
+        if ticket_id is None:
+            await _answer(query)
+            return YUNA_ADMIN_PANEL
+        row = db.get_support_ticket(ticket_id)
+        prev_status = str(row.get("status") or "") if row else ""
+        if row and db.close_support_ticket(ticket_id):
+            if prev_status == SUPPORT_OPEN:
+                await _notify_user_ticket(context, row, SUPPORT_CLOSED)
+            await _answer(query, "🔒 تیکت بسته شد")
+        else:
+            await _answer(query, "این تیکت قبلاً بسته شده 🌿")
+        await _render_support_detail(context, chat_id, ticket_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:sup:"):
+        ticket_id = _id_from(data, "yadmin:sup:")
+        await _answer(query)
+        if ticket_id is not None:
+            await _render_support_detail(context, chat_id, ticket_id, message_id)
         return YUNA_ADMIN_PANEL
 
     if data.startswith("yadmin:reqs:"):

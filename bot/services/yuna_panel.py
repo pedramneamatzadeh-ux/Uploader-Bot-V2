@@ -34,6 +34,35 @@ FAVORITES_PAGE_SIZE = 4
 REQUEST_PAGE_SIZE = 4
 # فاز ب۳: عمر پرامپت ثبت درخواست (ثانیه) — بعدش متن‌های کاربر آزادند
 REQ_PENDING_TTL = 300
+SUP_PENDING_TTL = 300  # فاز ب۴: عمر پرامپت پیام پشتیبانی
+
+# فاز ب۴: سؤالات پرتکرار صفحه‌ی پشتیبانی (خودیاری قبل از تیکت — طراحی ۴.۴)
+SUPPORT_FAQ = (
+    (
+        "چرا باید عضو کانال بشم؟",
+        "عضویت در کانال‌های الزامی قبل از دریافت فایل بررسی می‌شه؛ "
+        "برای اینکه ربات فقط برای اعضای کانال کار کنه و پست‌های تازه "
+        "رو از دست ندی. اگه عضو شدی ولی باز ارور می‌ده، مطمئن شو با "
+        "همون اکانتی وارد شدی که عضو کانال‌هاست.",
+    ),
+    (
+        "چرا فایل‌ها خودکار حذف می‌شن؟",
+        "فایل‌ها بعد از مدت تنظیم‌شده از چت ربات پاک می‌شن تا حافظه‌ی "
+        "ربات پر نشه؛ اصل فایل همیشه توی پست کاناله. هر وقت خواستی "
+        "دوباره از همون لینک پست کانال بگیرش.",
+    ),
+    (
+        "فایلم خرابه یا دانلود نمی‌شه، چیکار کنم؟",
+        "زیر هر فایل دکمه‌ی گزارش خرابی هست؛ از همونجا گزارش بده تا "
+        "دقیقاً همون فایل بررسی بشه. پشتیبانی اینجا برای سؤال‌ها و "
+        "موضوعات کلیه 🌿",
+    ),
+    (
+        "درخواست انیمه چطور بدم؟",
+        "از دکمه‌ی «📥 درخواست انیمه» توی همین پنل ثبتش کن؛ نتیجه‌ش "
+        "رو هم از «🗂️ درخواست‌های من» همینجا می‌بینی.",
+    ),
+)
 
 _PROJECT_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -396,6 +425,41 @@ def my_requests_text(
     return _fit("\n".join(lines))
 
 
+def support_keyboard() -> InlineKeyboardMarkup:
+    """صفحه‌ی پشتیبانی: سؤالات پرتکرار + دکمه‌ی پیام به تیم."""
+    rows = [
+        [ib(f"❓ {question}", callback_data=f"yuna:sup_faq:{idx}")]
+        for idx, (question, _answer) in enumerate(SUPPORT_FAQ)
+    ]
+    rows.append(
+        [ib("💬 پیام به تیم POP", callback_data="yuna:sup_new", style="success")]
+    )
+    rows += _back_rows()
+    return InlineKeyboardMarkup(rows)
+
+
+def support_faq_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                ib("💬 پیام به تیم POP", callback_data="yuna:sup_new", style="success"),
+                ib("🛟 همه سؤال‌ها", callback_data="yuna:sup", style="primary"),
+            ],
+            *_back_rows(),
+        ]
+    )
+
+
+def support_text(context: ContextTypes.DEFAULT_TYPE) -> str:
+    intro = pick_text("support_open", context) or "🛟 پشتیبانی"
+    return _fit(f"{intro}\n\nسؤال‌های پرتکرار:")
+
+
+def support_faq_text(idx: int) -> str:
+    question, answer = SUPPORT_FAQ[idx]
+    return _fit(f"❓ {question}\n\n💡 {answer}")
+
+
 # ---------------------------------------------------------------------------
 # نمایش پنل (یک پیام: عکس + کپشن، ویرایش درجا)
 # ---------------------------------------------------------------------------
@@ -642,6 +706,44 @@ async def _notify_admins_new_request(
             logger.debug("اطلاع درخواست تازه به %s نرسید", admin_id)
 
 
+async def _notify_admins_new_ticket(
+    context: ContextTypes.DEFAULT_TYPE, ticket_row: Dict[str, Any]
+) -> None:
+    """اطلاع مالک/ادمین‌ها از تیکت پشتیبانی تازه (الگوی اطلاع گزارش R50)."""
+    requester = (
+        f"@{ticket_row.get('username')}"
+        if ticket_row.get("username")
+        else f"کاربر {ticket_row.get('user_id')}"
+    )
+    question = str(ticket_row.get("text") or "")
+    if len(question) > 500:
+        question = question[:499].rstrip() + "…"
+    note = (
+        f"🛟 تیکت پشتیبانی تازه #{ticket_row.get('id')}\n"
+        f"👤 {requester}\n\n{question}"
+    )
+    markup = InlineKeyboardMarkup(
+        [
+            [
+                ib(
+                    "🛟 مشاهده تیکت",
+                    callback_data=f"yadmin:sup:{ticket_row.get('id')}",
+                    style="primary",
+                )
+            ]
+        ]
+    )
+    for admin_id in dict.fromkeys(
+        [config.OWNER_ID] + list(config.ADMIN_IDS or [])
+    ):
+        if not admin_id:
+            continue
+        try:
+            await context.bot.send_message(admin_id, note, reply_markup=markup)
+        except TelegramError:
+            logger.debug("اطلاع تیکت تازه به %s نرسید", admin_id)
+
+
 async def _finish_request(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -745,6 +847,56 @@ async def yuna_pending_text(
         return
 
     state = _state(context)
+
+    # پرامپت پیام پشتیبانی (فاز ب۴)
+    sup_pending = state.get("sup_pending")
+    if isinstance(sup_pending, dict) and float(
+        sup_pending.get("expires") or 0
+    ) < time.time():
+        state.pop("sup_pending", None)
+        _set_state(context, state)
+        sup_pending = None
+    if isinstance(sup_pending, dict):
+        text = message.text.strip()
+        if not text:
+            await message.reply_text("پیام خالیه 🛟 یه چیزی بنویس یا لغو رو بزن.")
+            return
+        state.pop("sup_pending", None)
+        _set_state(context, state)
+        result, ticket_row = db.create_support_ticket(
+            user.id, user.username, text
+        )
+        if result == "open_exists":
+            await _show(
+                update,
+                context,
+                pick_text("support_exists", context),
+                back_keyboard(),
+            )
+            return
+        if result != "created" or not ticket_row:
+            await _show(
+                update,
+                context,
+                pick_text("error_soft", context),
+                back_keyboard(),
+            )
+            return
+        markup = InlineKeyboardMarkup(
+            [
+                [
+                    ib("🛟 پشتیبانی", callback_data="yuna:sup", style="primary"),
+                    ib("🌿 پنل یونا", callback_data="yuna:home"),
+                ],
+                [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
+            ]
+        )
+        await _show(
+            update, context, pick_text("support_sent", context), markup
+        )
+        await _notify_admins_new_ticket(context, ticket_row)
+        return
+
     pending = state.get("req_pending")
     if not isinstance(pending, dict):
         pending = None
@@ -794,11 +946,15 @@ async def handle_yuna_callback(
     state = _state(context)
 
     # فاز ب۳: هر کال‌بکِ خارج از فلو ثبت درخواست، پرامپت معلق را لغو می‌کند
-    _req_flow = data in {
-        "yuna:req", "yuna:req_new", "yuna:req_skip", "yuna:req_cancel",
-    } or data.startswith("yuna:reqs")
+    # فقط کال‌بک‌های قدم‌های خودِ فلو پرامپت را زنده نگه می‌دارند؛
+    # هر ناوبری دیگر (خانه، سؤال پرتکرار، درخواست‌های من...) آن را لغو می‌کند.
+    _req_flow = data in {"yuna:req_new", "yuna:req_skip", "yuna:req_cancel"}
     if not _req_flow and state.get("req_pending"):
         state.pop("req_pending", None)
+        _set_state(context, state)
+    _sup_flow = data in {"yuna:sup_new", "yuna:sup_cancel"}
+    if not _sup_flow and state.get("sup_pending"):
+        state.pop("sup_pending", None)
         _set_state(context, state)
 
     # --- بستن پنل ---
@@ -1045,15 +1201,50 @@ async def handle_yuna_callback(
         await _render_my_requests(update, context, user_id, page)
         return
 
-    # --- پشتیبانی: در زیرفاز ب۴ ساخته می‌شود ---
+    # --- پشتیبانی (فاز ب۴): سؤالات پرتکرار + پیام به تیم ---
     if data == "yuna:sup":
         await query.answer()
+        await _show(update, context, support_text(context), support_keyboard())
+        return
+
+    if data.startswith("yuna:sup_faq:"):
+        try:
+            faq_idx = int(parts[2]) if len(parts) > 2 else -1
+        except ValueError:
+            faq_idx = -1
+        if not (0 <= faq_idx < len(SUPPORT_FAQ)):
+            await query.answer(Msg.INVALID_COMMAND, show_alert=True)
+            return
+        await query.answer()
+        await _show(
+            update, context, support_faq_text(faq_idx), support_faq_keyboard()
+        )
+        return
+
+    if data == "yuna:sup_new":
+        await query.answer()
+        state = _state(context)
+        state["sup_pending"] = {
+            "user_id": user_id,
+            "username": query.from_user.username,
+            "expires": time.time() + SUP_PENDING_TTL,
+        }
+        _set_state(context, state)
         await _show(
             update,
             context,
-            pick_text("coming_soon", context),
-            back_keyboard(),
+            pick_text("support_ask", context),
+            InlineKeyboardMarkup(
+                [[ib("❌ لغو", callback_data="yuna:sup_cancel", style="danger")]]
+            ),
         )
+        return
+
+    if data == "yuna:sup_cancel":
+        await query.answer()
+        state.pop("sup_pending", None)
+        _set_state(context, state)
+        await _show(update, context, support_text(context), support_keyboard())
         return
 
     await query.answer(Msg.INVALID_COMMAND)
