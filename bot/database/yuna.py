@@ -10,6 +10,14 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 MAX_FAVORITES = 25
+# فاز ب۳: سقف درخواست‌های باز هر کاربر (ضد اسپم — تصمیم طراحی ۴.۳)
+MAX_OPEN_REQUESTS = 3
+
+# وضعیت‌های درخواست انیمه (درخواست کاربر): pending=در بررسی،
+# done=آماده شد، rejected=این بار نشد
+REQUEST_PENDING = "pending"
+REQUEST_DONE = "done"
+REQUEST_REJECTED = "rejected"
 
 
 class YunaMixin:
@@ -249,6 +257,168 @@ class YunaMixin:
         return cursor.rowcount > 0
 
     # ------------------------------------------------------------------
+    # درخواست انیمه 📥 (فاز ب۳): ثبت کاربر + پنل ادمین
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _request_key(anime_name: str) -> str:
+        """کلید مقایسه‌ی نام درخواست: فاصله‌های اضافی و بزرگی حروف نادیده."""
+        return " ".join(str(anime_name or "").split()).casefold()
+
+    def create_anime_request(
+        self,
+        user_id: int,
+        username: Optional[str],
+        anime_name: str,
+        note: Optional[str] = None,
+    ) -> tuple:
+        """ثبت درخواست تازه؛ خروجی ("created"|"duplicate"|"full"|"invalid", row|None).
+
+        «duplicate» یعنی همین کاربر درخواستِ باز با همین نام دارد؛
+        «full» یعنی سقف درخواست باز (۳) پر است.
+        """
+        name = " ".join(str(anime_name or "").split())[:200]
+        clean_note = (" ".join(str(note or "").split())[:300]) or None
+        if not name:
+            return "invalid", None
+        key = self._request_key(name)
+        with self.connect() as connection:
+            open_rows = connection.execute(
+                """
+                SELECT anime_name FROM anime_requests
+                WHERE user_id = ? AND status = ?
+                """,
+                (user_id, REQUEST_PENDING),
+            ).fetchall()
+            if any(self._request_key(row[0]) == key for row in open_rows):
+                return "duplicate", None
+            if len(open_rows) >= MAX_OPEN_REQUESTS:
+                return "full", None
+            cursor = connection.execute(
+                """
+                INSERT INTO anime_requests
+                    (user_id, username, anime_name, note, status)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (user_id, username, name, clean_note, REQUEST_PENDING),
+            )
+            request_id = cursor.lastrowid
+            row = connection.execute(
+                "SELECT * FROM anime_requests WHERE id = ?", (request_id,)
+            ).fetchone()
+        return "created", dict(row) if row else None
+
+    @staticmethod
+    def _request_status_sql(status: Optional[str]) -> tuple:
+        if status in (REQUEST_PENDING, REQUEST_DONE, REQUEST_REJECTED):
+            return " AND status = ?", [status]
+        return "", []
+
+    def get_user_anime_requests(
+        self, user_id: int, limit: int = 4, offset: int = 0
+    ) -> List[Dict[str, Any]]:
+        """درخواست‌های یک کاربر: بازها اول، بعد تازه‌ترین‌ها."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM anime_requests
+                WHERE user_id = ?
+                ORDER BY (status = ?) DESC, id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (user_id, REQUEST_PENDING, limit, offset),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_user_anime_requests(self, user_id: int) -> int:
+        with self.connect() as connection:
+            return connection.execute(
+                "SELECT COUNT(*) FROM anime_requests WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()[0]
+
+    def get_anime_request(self, request_id: int) -> Optional[Dict[str, Any]]:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM anime_requests WHERE id = ?", (request_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_anime_requests(
+        self,
+        status: Optional[str] = None,
+        limit: int = 5,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """فهرست ادمین. فیلتر «pending» از قدیمی‌ترین (صف رسیدگی) شروع می‌شود."""
+        status_sql, params = self._request_status_sql(status)
+        order = (
+            "ORDER BY (status = ?) DESC, id DESC" if not status_sql
+            else "ORDER BY id ASC" if status == REQUEST_PENDING
+            else "ORDER BY id DESC"
+        )
+        order_params = [REQUEST_PENDING] if not status_sql else []
+        with self.connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT * FROM anime_requests
+                WHERE 1 = 1 {status_sql}
+                {order}
+                LIMIT ? OFFSET ?
+                """,
+                (*params, *order_params, limit, offset) if not status_sql
+                else (*params, limit, offset),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_anime_requests(self, status: Optional[str] = None) -> int:
+        status_sql, params = self._request_status_sql(status)
+        with self.connect() as connection:
+            return connection.execute(
+                f"SELECT COUNT(*) FROM anime_requests WHERE 1 = 1 {status_sql}",
+                params,
+            ).fetchone()[0]
+
+    def set_anime_request_status(
+        self,
+        request_id: int,
+        status: str,
+        handled_by: Optional[int] = None,
+        handled_by_name: Optional[str] = None,
+        share_code: Optional[str] = None,
+    ) -> bool:
+        """تغییر وضعیت فقط از حالت pending؛ False یعنی قبلاً رسیدگی شده/نبوده."""
+        if status not in (REQUEST_DONE, REQUEST_REJECTED, REQUEST_PENDING):
+            return False
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE anime_requests
+                SET status = ?,
+                    share_code = ?,
+                    handled_by = ?,
+                    handled_by_name = ?,
+                    handled_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status = ?
+                """,
+                (
+                    status,
+                    share_code,
+                    handled_by,
+                    handled_by_name,
+                    request_id,
+                    REQUEST_PENDING,
+                ),
+            )
+        return cursor.rowcount > 0
+
+    def delete_anime_request(self, request_id: int) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM anime_requests WHERE id = ?", (request_id,)
+            )
+        return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------
     # انتخاب تصادفی فصل برای دکمه‌ی غافلگیری 🎲
     # ------------------------------------------------------------------
     def get_random_active_group(
@@ -322,8 +492,18 @@ class YunaMixin:
         """یک انیمه‌ی تصادفی از آرشیو + گروه «اول» آن و بقیه‌ی آثارش.
 
         خروجی: {"group": گروه پیشنهادی (فصل اول)، "others": [بقیه‌ی گروه‌ها]}
-        یا None اگر انیمه‌ی فعالی نباشد. انیمه‌ای که exclude_name باشد
-        (آخرین پیشنهاد) انتخاب نمی‌شود مگر تنها انیمه‌ی آرشیو باشد.
+        یا None اگر انیمه‌ی واجد شرایطی نباشد.
+
+        قاعده‌ی سینمایی (درخواست مالک): یک سینمایی فقط وقتی می‌تواند
+        پیشنهادِ قابل‌ارسال باشد که آن انیمه هیچ اثر فصلی/سریالی
+        نداشته باشد و به آن اسم فقط یک سینمایی وجود داشته باشد
+        (انیمه‌ی تک‌سینمایی). سینماییِ انیمه‌ی فصلی یا سینمایی‌های
+        چندتاییِ بی‌فصل، پیشنهاد اصلی نمی‌شوند و آن انیمه از غافلگیری
+        کنار گذاشته می‌شود؛ در انیمه‌ی فصلی، سینمایی‌ها فقط در لیست
+        متنیِ آثار دیگر می‌آیند.
+
+        انیمه‌ای که exclude_name باشد (آخرین پیشنهاد) انتخاب نمی‌شود
+        مگر انیمه‌ی واجد شرایط دیگری نباشد.
         """
         active_exists = """
               AND EXISTS (
@@ -337,46 +517,80 @@ class YunaMixin:
               )
         """
         with self.connect() as connection:
-            def _pick_name(exclude: Optional[str]) -> Optional[str]:
-                sql = f"""
-                    SELECT gl.anime_name
-                    FROM group_links gl
-                    WHERE COALESCE(gl.status, 'active') = 'active'
-                      {active_exists}
-                """
-                params: List[Any] = []
-                if exclude:
-                    sql += " AND gl.anime_name != ?"
-                    params.append(exclude)
-                sql += " GROUP BY gl.anime_name ORDER BY RANDOM() LIMIT 1"
-                row = connection.execute(sql, params).fetchone()
-                return row[0] if row else None
-
-            name = _pick_name(exclude_name) or _pick_name(None)
-            if not name:
-                return None
-
+            # همه‌ی نام‌های فعال به‌صورت تصادفی؛ انیمه‌ی قبلی (exclude)
+            # آخر می‌آید تا فقط اگر گزینه‌ی دیگری نبود دوباره انتخاب شود.
             rows = connection.execute(
                 f"""
-                SELECT
-                    gl.share_code,
-                    gl.anime_name,
-                    gl.season_num,
-                    gl.part_num,
-                    gl.anime_type
+                SELECT gl.anime_name
                 FROM group_links gl
-                WHERE gl.anime_name = ?
-                  AND COALESCE(gl.status, 'active') = 'active'
-                    {active_exists}
-                """,
-                (name,),
+                WHERE COALESCE(gl.status, 'active') = 'active'
+                  {active_exists}
+                GROUP BY gl.anime_name
+                ORDER BY RANDOM()
+                """
             ).fetchall()
+            candidate_names = [row[0] for row in rows]
+            if exclude_name and exclude_name in candidate_names:
+                candidate_names.remove(exclude_name)
+                candidate_names.append(exclude_name)
 
-        groups = [dict(row) for row in rows]
-        if not groups:
-            return None
-        groups.sort(key=self._surprise_sort_key)
-        return {"group": groups[0], "others": groups[1:]}
+            for name in candidate_names:
+                group_rows = connection.execute(
+                    f"""
+                    SELECT
+                        gl.share_code,
+                        gl.anime_name,
+                        gl.season_num,
+                        gl.part_num,
+                        gl.anime_type
+                    FROM group_links gl
+                    WHERE gl.anime_name = ?
+                      AND COALESCE(gl.status, 'active') = 'active'
+                        {active_exists}
+                    """,
+                    (name,),
+                ).fetchall()
+
+                # کدهای تکراریِ یک گروه (چند share_code برای یک کلید)
+                # در لیست آثار یکی حساب می‌شوند.
+                seen_keys = set()
+                groups: List[Dict[str, Any]] = []
+                for row in group_rows:
+                    group = dict(row)
+                    key = (
+                        group.get("season_num") or "",
+                        group.get("part_num") or "",
+                        group.get("anime_type") or "",
+                    )
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    groups.append(group)
+                if not groups:
+                    continue
+                groups.sort(key=self._surprise_sort_key)
+
+                non_cinema = [
+                    g for g in groups if (g.get("anime_type") or "") != "سینمایی"
+                ]
+                cinemas = [
+                    g for g in groups if (g.get("anime_type") or "") == "سینمایی"
+                ]
+                if non_cinema:
+                    # انیمه‌ی فصلی/سریالی: فصل اول پیشنهاد می‌شود و
+                    # سینمایی‌هایش فقط متنی در آثار دیگر می‌مانند.
+                    primary = non_cinema[0]
+                elif len(cinemas) == 1:
+                    # انیمه‌ی تک‌سینماییِ بی‌فصل: همان سینمایی پیشنهاد می‌شود.
+                    primary = cinemas[0]
+                else:
+                    # چند سینماییِ بی‌فصل: طبق قاعده‌ی مالک پیشنهاد نمی‌شود.
+                    continue
+
+                others = [g for g in groups if g is not primary]
+                return {"group": primary, "others": others}
+
+        return None
 
     # ------------------------------------------------------------------
     # پیام‌های گاه‌به‌گاه یونا: opt-in/out هر کاربر

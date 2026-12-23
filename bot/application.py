@@ -74,6 +74,8 @@ from .constants import (
     SETTINGS_BUTTON,
     WAIT_REPORT_DETAIL,
     WAIT_REPORT_TEXT,
+    YUNA_ADMIN_PANEL,
+    YUNA_BUTTON,
 )
 from .keyboards import quality_pattern_string
 from .handlers.backup import handle_backup
@@ -176,7 +178,12 @@ from .handlers.settings import (
     settings_callback,
 )
 from .services.group_panel import handle_group_panel_callback
-from .services.yuna_panel import handle_yuna_callback, yuna_trigger
+from .services.yuna_admin import handle_yuna_admin_callback, show_yuna_admin
+from .services.yuna_panel import (
+    handle_yuna_callback,
+    yuna_pending_text,
+    yuna_trigger,
+)
 from .services.panels import (
     PANEL_BUTTONS_PATTERN,
     panel_gate,
@@ -774,6 +781,31 @@ async def _global_error_handler(
             logger.warning("ارسال اطلاع خطا به مالک ممکن نشد")
 
 
+def _build_yuna_admin_conversation() -> ConversationHandler:
+    """فاز ب۳: بخش ادمین یونا («🌿 یونا» در منوی اصلی) — الگوی آمار."""
+    return ConversationHandler(
+        entry_points=[
+            MessageHandler(
+                filters.Regex(rf"^{re.escape(YUNA_BUTTON)}$"), show_yuna_admin
+            ),
+        ],
+        states={
+            YUNA_ADMIN_PANEL: [
+                CallbackQueryHandler(
+                    handle_yuna_admin_callback, pattern=r"^yadmin:"
+                ),
+            ],
+        },
+        fallbacks=[
+            MessageHandler(
+                filters.COMMAND,
+                lambda u, c: ConversationHandler.END,
+            ),
+        ],
+        allow_reentry=True,
+    )
+
+
 def _build_group_panel_conversation() -> ConversationHandler:
     """R26: پنل کاربرِ لینک فصل (کیفیت‌ها ⇄ قسمت‌ها).
 
@@ -860,8 +892,27 @@ def build_application() -> Application:
     application.add_handler(settings_conv)
     application.add_handler(_build_group_panel_conversation())
 
+    # فاز ب۳: بخش ادمین یونا از دکمه‌ی «🌿 یونا»ی منوی اصلی باز می‌شود.
+    # هندلر دومِ بیرون مکالمه برای دکمه‌ی «مشاهده درخواست» در اعلان‌های
+    # درخواست تازه است (الگوی R50+)؛ وقتی مکالمه فعال است همان اولی می‌گیرد.
+    yuna_admin_conv = _build_yuna_admin_conversation()
+    application.add_handler(yuna_admin_conv)
+    application.add_handler(
+        CallbackQueryHandler(handle_yuna_admin_callback, pattern=r"^yadmin:")
+    )
+
     application.add_handler(
         MessageHandler(filters.Regex("^💾 بک‌آپ$"), handle_backup)
+    )
+
+    # فاز ب۳: گیرنده‌ی متن پرامپت‌های معلق یونا (ثبت درخواست کاربر و
+    # لینکِ انجام‌شدنِ ادمین). بعد از همه‌ی مکالمه‌ها و قبل از تریگر
+    # «یونا» ثبت می‌شود؛ اگر پرامپتی معلق نباشد تریگر را واگذار می‌کند.
+    application.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE,
+            yuna_pending_text,
+        )
     )
 
     # فاز ب: پنل یونا — کال‌بک‌ها اختصاصی‌اند؛ تریگر متنی «یونا» عمداً
@@ -895,6 +946,7 @@ def build_application() -> Application:
             "broadcast": broadcast_conv,
             "post": post_conv,
             "settings": settings_conv,
+            "yuna_admin": yuna_admin_conv,
         },
     )
 
