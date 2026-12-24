@@ -697,9 +697,10 @@ def _build_settings_conversation() -> ConversationHandler:
                 _st_callback(),
             ],
             # ب۵: استیکر یونا (فوروارد استیکر یا متن file_id)
+            # filters.Sticker یک کلاس است (check_update ندارد)؛ نمونه‌ی ALL لازم است.
             SETTINGS_YUNA_STICKER: [
                 MessageHandler(
-                    filters.Sticker,
+                    filters.Sticker.ALL,
                     receive_yuna_sticker_input,
                 ),
                 MessageHandler(
