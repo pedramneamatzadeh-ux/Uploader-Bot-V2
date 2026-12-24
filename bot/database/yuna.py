@@ -26,6 +26,10 @@ SUPPORT_OPEN = "open"
 SUPPORT_ANSWERED = "answered"
 SUPPORT_CLOSED = "closed"
 
+# فرستنده‌های پیام‌های نخ گفتگوی تیکت (جدول support_messages)
+SUPPORT_MSG_USER = "user"
+SUPPORT_MSG_ADMIN = "admin"
+
 
 class YunaMixin:
 
@@ -434,10 +438,12 @@ class YunaMixin:
         username: Optional[str],
         text: str,
     ) -> tuple:
-        """ثبت تیکت؛ خروجی ("created"|"open_exists"|"invalid", row|None).
+        """ثبت تیکت تازه؛ خروجی ("created"|"open_exists"|"invalid", row|None).
 
-        هر کاربر فقط یک تیکتِ باز می‌تواند داشته باشد؛ بعد از پاسخ
-        ادمین، پیام بعدی تیکت تازه‌ای می‌شود (مدل طراحی ۴.۴).
+        هر کاربر فقط یک تیکتِ باز می‌تواند داشته باشد. این متد فقط
+        تیکتِ تازه می‌سازد؛ ارسال پیام بعدی داخل تیکتِ پاسخ‌داده‌شده
+        از submit_support_message می‌گذرد (اصلاحیه‌ی ب۴: تیکتِ پاسخ‌داده
+        بسته نمی‌شود و سؤال بعدی همان تیکت ادامه پیدا می‌کند).
         """
         clean = str(text or "").strip()[:1000]
         if not clean:
@@ -460,9 +466,18 @@ class YunaMixin:
                 """,
                 (user_id, username, clean, SUPPORT_OPEN),
             )
+            ticket_id = cursor.lastrowid
+            connection.execute(
+                """
+                INSERT INTO support_messages
+                    (ticket_id, sender_type, text)
+                VALUES (?, ?, ?)
+                """,
+                (ticket_id, SUPPORT_MSG_USER, clean),
+            )
             row = connection.execute(
                 "SELECT * FROM support_tickets WHERE id = ?",
-                (cursor.lastrowid,),
+                (ticket_id,),
             ).fetchone()
         return "created", dict(row) if row else None
 
@@ -472,6 +487,180 @@ class YunaMixin:
                 "SELECT * FROM support_tickets WHERE id = ?", (ticket_id,)
             ).fetchone()
         return dict(row) if row else None
+
+    def get_support_messages(self, ticket_id: int) -> List[Dict[str, Any]]:
+        """همه‌ی پیام‌های نخ یک تیکت به ترتیب زمانی (کاربر و ادمین)."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM support_messages
+                WHERE ticket_id = ?
+                ORDER BY id ASC
+                """,
+                (ticket_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_unanswered_support_messages(
+        self, ticket_id: int
+    ) -> List[Dict[str, Any]]:
+        """سؤال‌های کاربر در این تیکت که هنوز پاسخی به آن‌ها وصل نیست."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT m.* FROM support_messages m
+                WHERE m.ticket_id = ?
+                  AND m.sender_type = ?
+                  AND NOT EXISTS (
+                        SELECT 1 FROM support_messages a
+                        WHERE a.reply_to_id = m.id
+                          AND a.sender_type = ?
+                  )
+                ORDER BY m.id ASC
+                """,
+                (ticket_id, SUPPORT_MSG_USER, SUPPORT_MSG_ADMIN),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_active_support_ticket(
+        self, user_id: int
+    ) -> Optional[Dict[str, Any]]:
+        """آخرین تیکتِ بسته‌نشده‌ی کاربر (باز یا پاسخ‌داده) یا None."""
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM support_tickets
+                WHERE user_id = ? AND status IN (?, ?)
+                ORDER BY id DESC LIMIT 1
+                """,
+                (user_id, SUPPORT_OPEN, SUPPORT_ANSWERED),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def submit_support_message(
+        self,
+        user_id: int,
+        username: Optional[str],
+        text: str,
+        ticket_id: Optional[int] = None,
+    ) -> tuple:
+        """ارسال پیام پشتیبانی کاربر؛ خروجی (نتیجه, row|None).
+
+        نتیجه‌ها:
+        - "created": تیکتِ تازه ساخته شد (اولین سؤال).
+        - "followup": پیام به همان تیکتِ پاسخ‌داده/(مشخص‌شده) اضافه شد
+          و وضعیت تیکت دوباره «باز» شد تا ادمین آن را ببیند (اصلاحیه‌ی
+          ب۴: دکمه‌ی «سؤال دیگه دارم» روی اعلان پاسخ همین مسیر است).
+        - "open_exists": کاربر تیکتِ بازی با سؤالِ بی‌پاسخ دارد و پیام
+          تازه‌ی عمومی نباید ثبت شود (صبر تا پاسخ).
+        - "invalid": متن خالی.
+
+        اگر ticket_id داده شود و تیکت مال کاربر و بسته‌نشده باشد، پیام
+        دقیقاً به همان تیکت می‌رود — حتی اگر سؤالِ بی‌پاسخی هم در آن
+        باشد، چون کاربر صریحاً «سؤال دیگه» را از اعلان پاسخ زده است.
+        بدون ticket_id، تیکتِ پاسخ‌داده‌ی فعال به‌صورت خودکار ادامه
+        پیدا می‌کند (نه تیکتِ تازه).
+        """
+        clean = str(text or "").strip()[:1000]
+        if not clean:
+            return "invalid", None
+
+        result = "invalid"
+        ticket_row: Optional[Dict[str, Any]] = None
+        with self.connect() as connection:
+            ticket = None
+            if ticket_id:
+                row = connection.execute(
+                    """
+                    SELECT * FROM support_tickets
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (ticket_id, user_id),
+                ).fetchone()
+                if row and str(row["status"] or "") != SUPPORT_CLOSED:
+                    ticket = row
+
+            if ticket is None:
+                open_row = connection.execute(
+                    """
+                    SELECT * FROM support_tickets
+                    WHERE user_id = ? AND status = ?
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (user_id, SUPPORT_OPEN),
+                ).fetchone()
+                if open_row and not ticket_id:
+                    # مسیر عمومی (دکمه‌ی پیام به تیم): سؤالِ بی‌پاسخِ
+                    # قبلی هست؛ پیام تازه ثبت نمی‌شود.
+                    result = "open_exists"
+                    ticket_row = dict(open_row)
+                elif open_row and ticket_id:
+                    # تیکتِ مشخص بسته/نامعتبر بوده ولی تیکتِ بازِ دیگری
+                    # هست؛ همان رفتار مسیر عمومی امن‌تر است.
+                    result = "open_exists"
+                    ticket_row = dict(open_row)
+                else:
+                    answered_row = None
+                    if not ticket_id:
+                        answered_row = connection.execute(
+                            """
+                            SELECT * FROM support_tickets
+                            WHERE user_id = ? AND status = ?
+                            ORDER BY id DESC LIMIT 1
+                            """,
+                            (user_id, SUPPORT_ANSWERED),
+                        ).fetchone()
+                    if answered_row:
+                        ticket = answered_row
+
+            if ticket is not None:
+                tid = ticket["id"]
+                connection.execute(
+                    """
+                    INSERT INTO support_messages
+                        (ticket_id, sender_type, text)
+                    VALUES (?, ?, ?)
+                    """,
+                    (tid, SUPPORT_MSG_USER, clean),
+                )
+                connection.execute(
+                    """
+                    UPDATE support_tickets
+                    SET status = ?,
+                        username = COALESCE(?, username)
+                    WHERE id = ?
+                    """,
+                    (SUPPORT_OPEN, username, tid),
+                )
+                row = connection.execute(
+                    "SELECT * FROM support_tickets WHERE id = ?", (tid,)
+                ).fetchone()
+                result = "followup"
+                ticket_row = dict(row) if row else None
+            elif result != "open_exists":
+                cursor = connection.execute(
+                    """
+                    INSERT INTO support_tickets
+                        (user_id, username, text, status)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (user_id, username, clean, SUPPORT_OPEN),
+                )
+                tid = cursor.lastrowid
+                connection.execute(
+                    """
+                    INSERT INTO support_messages
+                        (ticket_id, sender_type, text)
+                    VALUES (?, ?, ?)
+                    """,
+                    (tid, SUPPORT_MSG_USER, clean),
+                )
+                row = connection.execute(
+                    "SELECT * FROM support_tickets WHERE id = ?", (tid,)
+                ).fetchone()
+                result = "created"
+                ticket_row = dict(row) if row else None
+        return result, ticket_row
 
     @staticmethod
     def _support_status_sql(status: Optional[str]) -> tuple:
@@ -514,18 +703,66 @@ class YunaMixin:
                 params,
             ).fetchone()[0]
 
-    def answer_support_ticket(
+    def answer_support_question(
         self,
         ticket_id: int,
+        message_id: int,
         reply_text: str,
         admin_id: Optional[int] = None,
         admin_name: Optional[str] = None,
     ) -> bool:
-        """ثبت پاسخ فقط روی تیکتِ باز؛ نام ادمین همراه پاسخ ذخیره می‌شود."""
+        """ثبت پاسخ ادمین برای یک سؤال مشخص از نخ تیکت.
+
+        پاسخ با reply_to_id به همان سؤال وصل می‌شود. وضعیت تیکت بعد
+        از پاسخ: اگر سؤالِ بی‌پاسخِ دیگری مانده باشد «باز» می‌ماند،
+        وگرنه «پاسخ‌داده» می‌شود (ولی بسته نمی‌شود؛ بستن فقط با دست
+        ادمین است). روی تیکتِ بسته پاسخ ثبت نمی‌شود.
+        فیلدهای reply_* تیکت هم (برای سازگاری قدیمی) با آخرین پاسخ
+        به‌روز می‌شوند.
+        """
         clean = str(reply_text or "").strip()[:2000]
-        if not clean:
+        if not clean or not message_id:
             return False
+        answered = False
         with self.connect() as connection:
+            ticket = connection.execute(
+                "SELECT * FROM support_tickets WHERE id = ?", (ticket_id,)
+            ).fetchone()
+            if not ticket or str(ticket["status"] or "") == SUPPORT_CLOSED:
+                return False
+            question = connection.execute(
+                """
+                SELECT * FROM support_messages
+                WHERE id = ? AND ticket_id = ? AND sender_type = ?
+                """,
+                (message_id, ticket_id, SUPPORT_MSG_USER),
+            ).fetchone()
+            if not question:
+                return False
+            connection.execute(
+                """
+                INSERT INTO support_messages
+                    (ticket_id, sender_type, text, admin_id, admin_name,
+                     reply_to_id)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (ticket_id, SUPPORT_MSG_ADMIN, clean, admin_id,
+                 admin_name, message_id),
+            )
+            remaining = connection.execute(
+                """
+                SELECT COUNT(*) FROM support_messages m
+                WHERE m.ticket_id = ?
+                  AND m.sender_type = ?
+                  AND NOT EXISTS (
+                        SELECT 1 FROM support_messages a
+                        WHERE a.reply_to_id = m.id
+                          AND a.sender_type = ?
+                  )
+                """,
+                (ticket_id, SUPPORT_MSG_USER, SUPPORT_MSG_ADMIN),
+            ).fetchone()[0]
+            new_status = SUPPORT_OPEN if remaining else SUPPORT_ANSWERED
             cursor = connection.execute(
                 """
                 UPDATE support_tickets
@@ -534,12 +771,66 @@ class YunaMixin:
                     replied_by = ?,
                     replied_by_name = ?,
                     replied_at = CURRENT_TIMESTAMP
-                WHERE id = ? AND status = ?
+                WHERE id = ? AND status IN (?, ?)
                 """,
-                (SUPPORT_ANSWERED, clean, admin_id, admin_name,
-                 ticket_id, SUPPORT_OPEN),
+                (new_status, clean, admin_id, admin_name,
+                 ticket_id, SUPPORT_OPEN, SUPPORT_ANSWERED),
             )
-        return cursor.rowcount > 0
+            answered = cursor.rowcount > 0
+        return answered
+
+    def answer_support_ticket(
+        self,
+        ticket_id: int,
+        reply_text: str,
+        admin_id: Optional[int] = None,
+        admin_name: Optional[str] = None,
+    ) -> bool:
+        """پاسخ به سؤالِ مناسب تیکت (رابط قدیمی، سازگار).
+
+        اگر سؤالِ بی‌پاسخی هست به آخرین سؤالِ بی‌پاسخ پاسخ می‌دهد؛
+        اگر همه پاسخ داده شده‌اند، پاسخِ دوباره‌ای به آخرین سؤال ثبت
+        می‌کند (ادمین می‌تواند در وضعیت «پاسخ‌داده» هم دوباره پاسخ
+        بدهد). روی تیکتِ بسته ممکن نیست.
+        """
+        messages = self.get_support_messages(ticket_id)
+        user_messages = [
+            m for m in messages if m.get("sender_type") == SUPPORT_MSG_USER
+        ]
+        if not user_messages:
+            # تیکتِ قدیمیِ بدون نخ (بک‌فیل init نشده): اولین سؤال را
+            # از روی text تیکت بساز تا پاسخ به یک سؤال واقعی وصل شود.
+            ticket = self.get_support_ticket(ticket_id)
+            if not ticket:
+                return False
+            with self.connect() as connection:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO support_messages
+                        (ticket_id, sender_type, text, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (ticket_id, SUPPORT_MSG_USER,
+                     str(ticket.get("text") or ""),
+                     ticket.get("created_at")),
+                )
+                target_id = cursor.lastrowid
+            return self.answer_support_question(
+                ticket_id, target_id, reply_text, admin_id, admin_name
+            )
+        answered_ids = {
+            m.get("reply_to_id")
+            for m in messages
+            if m.get("sender_type") == SUPPORT_MSG_ADMIN
+        }
+        pending = [
+            m for m in user_messages if m.get("id") not in answered_ids
+        ]
+        target = pending[-1] if pending else user_messages[-1]
+        return self.answer_support_question(
+            ticket_id, int(target.get("id") or 0), reply_text,
+            admin_id, admin_name,
+        )
 
     def close_support_ticket(self, ticket_id: int) -> bool:
         """بستن تیکت از حالت باز/پاسخ‌داده‌شده (اطلاعات پاسخ حفظ می‌شود)."""

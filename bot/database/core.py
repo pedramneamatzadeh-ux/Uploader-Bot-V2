@@ -294,6 +294,24 @@ class CoreMixin:
                     replied_at TIMESTAMP
                 );
 
+                -- نخ گفتگوی تیکت (اصلاحیه‌ی فاز ب۴): هر تیکت می‌تواند
+                -- چند سؤال کاربر و چند پاسخ ادمین داشته باشد؛ پاسخ ادمین
+                -- با reply_to_id به سؤال مشخص خودش وصل می‌شود تا ادمین
+                -- از لیست سؤال‌ها انتخاب کند جواب کدام را بدهد.
+                CREATE TABLE IF NOT EXISTS support_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ticket_id INTEGER NOT NULL,
+                    sender_type TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    admin_id INTEGER,
+                    admin_name TEXT,
+                    reply_to_id INTEGER,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (ticket_id)
+                        REFERENCES support_tickets(id)
+                        ON DELETE CASCADE
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_tickets_status
                     ON support_tickets(status);
 
@@ -403,8 +421,52 @@ class CoreMixin:
 
                 CREATE INDEX IF NOT EXISTS idx_display_names_name
                     ON anime_display_names(anime_name);
+
+                CREATE INDEX IF NOT EXISTS idx_support_messages_ticket
+                    ON support_messages(ticket_id, id);
                 """
             )
+
+            # --- ب۴ اصلاحیه: پرکردن نخ گفتگو از تیکت‌های قدیمی ---
+            # تیکت‌های قبل از support_messages فقط یک text و حداکثر یک
+            # reply_text دارند؛ همان‌ها به‌عنوان اولین سؤال/پاسخِ نخ
+            # ثبت می‌شوند تا هیچ تاریخی گم نشود. idempotent است: فقط
+            # تیکتِ بی‌پیام پر می‌شود (هر init دوباره صدا زده می‌شود).
+            try:
+                connection.executescript(
+                    """
+                    INSERT INTO support_messages
+                        (ticket_id, sender_type, text, created_at)
+                    SELECT id, 'user', text,
+                           COALESCE(created_at, CURRENT_TIMESTAMP)
+                    FROM support_tickets t
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM support_messages m
+                        WHERE m.ticket_id = t.id
+                    );
+
+                    INSERT INTO support_messages
+                        (ticket_id, sender_type, text, admin_id,
+                         admin_name, reply_to_id, created_at)
+                    SELECT t.id, 'admin', t.reply_text, t.replied_by,
+                           t.replied_by_name, m.id,
+                           COALESCE(t.replied_at, CURRENT_TIMESTAMP)
+                    FROM support_tickets t
+                    JOIN support_messages m ON m.id = (
+                        SELECT MIN(id) FROM support_messages
+                        WHERE ticket_id = t.id AND sender_type = 'user'
+                    )
+                    WHERE t.reply_text IS NOT NULL
+                      AND TRIM(t.reply_text) <> ''
+                      AND NOT EXISTS (
+                        SELECT 1 FROM support_messages a
+                        WHERE a.ticket_id = t.id
+                          AND a.sender_type = 'admin'
+                    );
+                    """
+                )
+            except sqlite3.Error as exc:
+                logger.warning("پرکردن نخ پشتیبانی ناموفق بود: %s", exc)
 
             # --- R53: حذف UNIQUE ترکیبی group_links (چند کد برای یک کلید) ---
             # قبلاً هر (نام، فصل، پارت، نوع) فقط یک کد لینک داشت و در ادغام/

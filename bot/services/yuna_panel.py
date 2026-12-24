@@ -179,10 +179,14 @@ def home_keyboard(proactive_enabled: bool) -> InlineKeyboardMarkup:
 
     ردیف‌ها: کتابخانه‌ی من (تاریخچه+علاقه‌مندی‌ها)، گرفتن انیمه
     (درخواست+غافلگیری)، «بدونید خوبه»، و در انتها — همیشه پایین،
-    بالای دکمه‌ی بستن — پشتیبانی سبز کنار کلید پیام گاه‌به‌گاه یونا
+    بالای دکمه‌ی بستن — پشتیبانی کنار کلید پیام گاه‌به‌گاه یونا
     (درخواست مالک: این دو ردیف با اضافه‌شدن دکمه‌ی تازه بالا نمی‌آیند).
 
     لینک مستقیم پنل دکمه‌ی کاربر نیست؛ در پنل ادمین است تا مالک کپی‌اش کند.
+
+    رنگ‌ها (قاعده‌ی مالک): همه‌ی گزینه‌ها آبی‌اند؛ فقط دکمه‌ی
+    «🌿 پنل یونا» (بدون استایل صریح) و دکمه‌های بستن/لغو/حذف (قرمز)
+    استثنا هستند.
     """
     pro_label = (
         "🔔 پیام یونا: روشن" if proactive_enabled else "🔕 پیام یونا: خاموش"
@@ -199,8 +203,8 @@ def home_keyboard(proactive_enabled: bool) -> InlineKeyboardMarkup:
             ],
             [ib("💡 بدونید خوبه", callback_data="yuna:tips", style="primary")],
             [
-                ib("🛟 پشتیبانی", callback_data="yuna:sup", style="success"),  # سبز
-                ib(pro_label, callback_data="yuna:pro"),
+                ib("🛟 پشتیبانی", callback_data="yuna:sup", style="primary"),  # آبی (قاعده‌ی گزینه‌ها)
+                ib(pro_label, callback_data="yuna:pro", style="primary"),
             ],
             [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
         ]
@@ -208,6 +212,8 @@ def home_keyboard(proactive_enabled: bool) -> InlineKeyboardMarkup:
 
 
 def _back_rows() -> List[List[Any]]:
+    # قاعده‌ی رنگ مالک: دکمه‌ی «🌿 پنل یونا» و «❌ بستن پنل» استثنا هستند
+    # (اولی بدون استایل صریح می‌ماند)؛ بقیه‌ی گزینه‌ها آبی‌اند.
     return [
         [
             ib("🌿 پنل یونا", callback_data="yuna:home"),
@@ -225,9 +231,9 @@ def _nav_rows(page: int, total_pages: int, prefix: str) -> List[List[Any]]:
         return []
     nav = []
     if page > 0:
-        nav.append(ib("⬅️ صفحه قبل", callback_data=f"{prefix}:{page - 1}"))
+        nav.append(ib("⬅️ صفحه قبل", callback_data=f"{prefix}:{page - 1}", style="primary"))
     if page + 1 < total_pages:
-        nav.append(ib("صفحه بعد ➡️", callback_data=f"{prefix}:{page + 1}"))
+        nav.append(ib("صفحه بعد ➡️", callback_data=f"{prefix}:{page + 1}", style="primary"))
     return [nav] if nav else []
 
 
@@ -471,13 +477,23 @@ def my_requests_text(
 
 
 def support_keyboard() -> InlineKeyboardMarkup:
-    """صفحه‌ی پشتیبانی: سؤالات پرتکرار + دکمه‌ی پیام به تیم."""
+    """صفحه‌ی پشتیبانی: سؤالات پرتکرار + دکمه‌ی پیام به تیم.
+
+    رنگ‌ها (قاعده‌ی مالک): سؤال‌ها و «پیام به تیم» آبی‌اند؛ فقط
+    «🌿 پنل یونا» و «❌ بستن پنل» در ردیف بازگشت استثنا هستند.
+    """
     rows = [
-        [ib(f"❓ {question}", callback_data=f"yuna:sup_faq:{idx}")]
+        [
+            ib(
+                f"❓ {question}",
+                callback_data=f"yuna:sup_faq:{idx}",
+                style="primary",
+            )
+        ]
         for idx, (question, _answer) in enumerate(SUPPORT_FAQ)
     ]
     rows.append(
-        [ib("💬 پیام به تیم POP", callback_data="yuna:sup_new", style="success")]
+        [ib("💬 پیام به تیم POP", callback_data="yuna:sup_new", style="primary")]
     )
     rows += _back_rows()
     return InlineKeyboardMarkup(rows)
@@ -487,7 +503,7 @@ def support_faq_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
-                ib("💬 پیام به تیم POP", callback_data="yuna:sup_new", style="success"),
+                ib("💬 پیام به تیم POP", callback_data="yuna:sup_new", style="primary"),
                 ib("🛟 همه سؤال‌ها", callback_data="yuna:sup", style="primary"),
             ],
             *_back_rows(),
@@ -808,21 +824,31 @@ async def _notify_admins_new_request(
 
 
 async def _notify_admins_new_ticket(
-    context: ContextTypes.DEFAULT_TYPE, ticket_row: Dict[str, Any]
+    context: ContextTypes.DEFAULT_TYPE,
+    ticket_row: Dict[str, Any],
+    is_followup: bool = False,
+    question_text: Optional[str] = None,
 ) -> None:
-    """اطلاع مالک/ادمین‌ها از تیکت پشتیبانی تازه (الگوی اطلاع گزارش R50)."""
+    """اطلاع مالک/ادمین‌ها از تیکت تازه یا سؤال بعدی در همان تیکت.
+
+    برای سؤال بعدی (اصلاحیه‌ی ب۴) متن سؤال تازه فرستاده می‌شود، نه
+    متن اولین سؤال تیکت؛ دکمه‌ی مشاهده همان تیکت است تا ادمین از
+    لیست سؤال‌ها انتخاب کند جواب کدام را بدهد.
+    """
     requester = (
         f"@{ticket_row.get('username')}"
         if ticket_row.get("username")
         else f"کاربر {ticket_row.get('user_id')}"
     )
-    question = str(ticket_row.get("text") or "")
+    question = str(question_text or ticket_row.get("text") or "")
     if len(question) > 500:
         question = question[:499].rstrip() + "…"
-    note = (
-        f"🛟 تیکت پشتیبانی تازه #{ticket_row.get('id')}\n"
-        f"👤 {requester}\n\n{question}"
+    head = (
+        f"🛟 سؤال تازه در تیکت #{ticket_row.get('id')}"
+        if is_followup
+        else f"🛟 تیکت پشتیبانی تازه #{ticket_row.get('id')}"
     )
+    note = f"{head}\n👤 {requester}\n\n{question}"
     markup = InlineKeyboardMarkup(
         [
             [
@@ -962,10 +988,17 @@ async def yuna_pending_text(
         if not text:
             await message.reply_text("پیام خالیه 🛟 یه چیزی بنویس یا لغو رو بزن.")
             return
+        pending_ticket_id = sup_pending.get("ticket_id")
         state.pop("sup_pending", None)
         _set_state(context, state)
-        result, ticket_row = db.create_support_ticket(
-            user.id, user.username, text
+        # اصلاحیه‌ی ب۴: سؤال بعدی به همان تیکتِ پاسخ‌داده اضافه می‌شود
+        # (تیکت بسته نمی‌شود)؛ فقط وقتی تیکت بازی با سؤالِ بی‌پاسخ هست
+        # مسیر عمومی «open_exists» می‌دهد.
+        result, ticket_row = db.submit_support_message(
+            user.id,
+            user.username,
+            text,
+            ticket_id=int(pending_ticket_id) if pending_ticket_id else None,
         )
         if result == "open_exists":
             await _show(
@@ -975,7 +1008,7 @@ async def yuna_pending_text(
                 back_keyboard(),
             )
             return
-        if result != "created" or not ticket_row:
+        if result not in ("created", "followup") or not ticket_row:
             await _show(
                 update,
                 context,
@@ -992,10 +1025,14 @@ async def yuna_pending_text(
                 [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
             ]
         )
-        await _show(
-            update, context, pick_text("support_sent", context), markup
+        is_followup = result == "followup"
+        sent_text = pick_text(
+            "support_followup_sent" if is_followup else "support_sent", context
         )
-        await _notify_admins_new_ticket(context, ticket_row)
+        await _show(update, context, sent_text, markup)
+        await _notify_admins_new_ticket(
+            context, ticket_row, is_followup=is_followup, question_text=text
+        )
         return
 
     pending = state.get("req_pending")
@@ -1053,7 +1090,9 @@ async def handle_yuna_callback(
     if not _req_flow and state.get("req_pending"):
         state.pop("req_pending", None)
         _set_state(context, state)
-    _sup_flow = data in {"yuna:sup_new", "yuna:sup_cancel"}
+    _sup_flow = data in {"yuna:sup_new", "yuna:sup_cancel"} or data.startswith(
+        "yuna:sup_ask:"
+    )
     if not _sup_flow and state.get("sup_pending"):
         state.pop("sup_pending", None)
         _set_state(context, state)
@@ -1097,6 +1136,55 @@ async def handle_yuna_callback(
     if data in ("yuna:home", "yuna:open"):
         await query.answer()
         await open_panel(update, context)
+        return
+
+    # --- سؤال بعدی در همان تیکت (دکمه‌ی اعلان پاسخ ادمین، اصلاحیه‌ی ب۴) ---
+    # این دکمه روی پیامِ اعلانِ پاسخ است، نه روی پیام پنل؛ پس قبل از
+    # گارد «پیام پنل» رسیدگی می‌شود و پنل تازه‌ای روی پرامپت سؤال بعدی
+    # باز می‌کند (پنل قبلی مثل بازشدن تازه بسته می‌شود: فقط یک پنل زنده).
+    if data.startswith("yuna:sup_ask:"):
+        try:
+            ask_ticket_id = int(data.rsplit(":", 1)[-1])
+        except (TypeError, ValueError):
+            ask_ticket_id = 0
+        ask_row = db.get_support_ticket(ask_ticket_id) if ask_ticket_id else None
+        if (
+            not ask_row
+            or int(ask_row.get("user_id") or 0) != user_id
+            or str(ask_row.get("status") or "") == "closed"
+        ):
+            await query.answer(
+                pick_text("support_closed", context)
+                or "این تیکت بسته شد 🌿 اگه سؤال تازه‌ای داری از پشتیبانی پیام بده.",
+                show_alert=True,
+            )
+            return
+        await query.answer()
+        old_ref = state.get("msg")
+        old_is_photo = bool(state.get("is_photo"))
+        try:
+            context.user_data.pop(PANEL_KEY, None)
+        except Exception:  # noqa: BLE001
+            pass
+        if old_ref:
+            await _close_panel_message(context, old_ref, old_is_photo)
+        state = _state(context)
+        state["sup_pending"] = {
+            "user_id": user_id,
+            "username": query.from_user.username,
+            "ticket_id": ask_ticket_id,
+            "expires": time.time() + SUP_PENDING_TTL,
+        }
+        _set_state(context, state)
+        await _show(
+            update,
+            context,
+            pick_text("support_followup_ask", context)
+            or pick_text("support_ask", context),
+            InlineKeyboardMarkup(
+                [[ib("❌ لغو", callback_data="yuna:sup_cancel", style="danger")]]
+            ),
+        )
         return
 
     # از اینجا به بعد پیام پنل باید در state باشد
@@ -1330,6 +1418,18 @@ async def handle_yuna_callback(
 
     if data == "yuna:sup_new":
         await query.answer()
+        # اگر تیکت بازی با سؤالِ بی‌پاسخ هست، پرامپت باز نمی‌شود تا
+        # متن کاربر گم نشود؛ تیکتِ پاسخ‌داده ادامه پیدا می‌کند (سؤال
+        # بعدی همان تیکت) و تیکتِ بسته/نبود تیکت، تیکتِ تازه می‌سازد.
+        active = db.get_active_support_ticket(user_id)
+        if active and str(active.get("status") or "") == "open":
+            await _show(
+                update,
+                context,
+                pick_text("support_exists", context),
+                back_keyboard(),
+            )
+            return
         state = _state(context)
         state["sup_pending"] = {
             "user_id": user_id,
@@ -1337,10 +1437,15 @@ async def handle_yuna_callback(
             "expires": time.time() + SUP_PENDING_TTL,
         }
         _set_state(context, state)
+        ask_key = (
+            "support_followup_ask"
+            if active and str(active.get("status") or "") == "answered"
+            else "support_ask"
+        )
         await _show(
             update,
             context,
-            pick_text("support_ask", context),
+            pick_text(ask_key, context) or pick_text("support_ask", context),
             InlineKeyboardMarkup(
                 [[ib("❌ لغو", callback_data="yuna:sup_cancel", style="danger")]]
             ),
