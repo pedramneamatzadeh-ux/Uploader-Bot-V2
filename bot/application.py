@@ -69,6 +69,7 @@ from .constants import (
     SETTINGS_API_URL,
     SETTINGS_CAPTION_TEXT,
     SETTINGS_YUNA_STICKER,
+    SETTINGS_YUNA_STICKER_CAT,
     SETTINGS_YUNA_TEXT,
     SETTINGS_SUMMARY_PHOTO_CHAT,
     SETTINGS_DB_NAME,
@@ -177,6 +178,7 @@ from .handlers.settings import (
     receive_api_url_input,
     receive_caption_text_input,
     receive_yuna_sticker_input,
+    receive_yuna_sticker_cat_input,
     receive_yuna_text_input,
     receive_summary_photo_chat,
     receive_duration_input,
@@ -697,14 +699,23 @@ def _build_settings_conversation() -> ConversationHandler:
                 _st_callback(),
             ],
             # ب۵: استیکر یونا (فوروارد استیکر یا متن file_id)
+            # filters.Sticker یک کلاس است (check_update ندارد)؛ نمونه‌ی ALL لازم است.
             SETTINGS_YUNA_STICKER: [
                 MessageHandler(
-                    filters.Sticker,
+                    filters.Sticker.ALL,
                     receive_yuna_sticker_input,
                 ),
                 MessageHandler(
                     filters.TEXT & ~filters.COMMAND,
                     receive_yuna_sticker_input,
+                ),
+                _st_callback(),
+            ],
+            # ب۵+: اسم دسته‌ی تازه‌ی استیکر یونا (متن مالک)
+            SETTINGS_YUNA_STICKER_CAT: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    receive_yuna_sticker_cat_input,
                 ),
                 _st_callback(),
             ],

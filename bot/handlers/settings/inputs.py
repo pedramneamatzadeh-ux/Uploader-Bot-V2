@@ -14,6 +14,7 @@ from ...constants import (
     SETTINGS_API_URL,
     SETTINGS_CAPTION_TEXT,
     SETTINGS_YUNA_STICKER,
+    SETTINGS_YUNA_STICKER_CAT,
     SETTINGS_YUNA_TEXT,
     SETTINGS_CHANNEL,
     SETTINGS_DB_CHAT,
@@ -553,12 +554,36 @@ async def receive_yuna_sticker_input(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> int:
-    """ب۵: دریافت استیکر یونا — فوروارد استیکر یا متن file_id."""
+    """ب۵+: دریافت استیکر یونا برای یک دسته‌ی موقعیت‌محور.
+
+    دسته از قبل در user_data (کلید st_yuna_sticker_cat) مشخص شده؛
+    پیش‌فرض hello است تا فلو قدیمی تک‌استیکر هم کار کند. ثبت موفق در
+    hello همچنین کلید قدیمی yuna_sticker_file_id را به‌روز می‌کند.
+    """
     cancel_state = await _handle_text_cancel(update, context)
     if cancel_state is not None:
+        context.user_data.pop("st_yuna_sticker_cat", None)
         return cancel_state
 
-    from .panel import _yuna_section_keyboard, _yuna_section_text
+    from ...yuna_stickers import (
+        DEFAULT_CATEGORY,
+        category_label,
+        is_known_category,
+        register_sticker,
+    )
+    from .panel import (
+        _yuna_sticker_category_keyboard,
+        _yuna_sticker_category_text,
+    )
+
+    key = str(context.user_data.get("st_yuna_sticker_cat") or "")
+    if not is_known_category(key):
+        key = DEFAULT_CATEGORY
+    label = category_label(key)
+    prompt = (
+        f"🎨 استیکر یونا برای دسته‌ی «{label}» را بفرست (فوروارد کن) "
+        "یا آیدی فایلش (file_id) را بنویس.\nبرای انصراف «لغو» را بفرست."
+    )
 
     message = update.message
     sticker = getattr(message, "sticker", None) if message else None
@@ -572,17 +597,63 @@ async def receive_yuna_sticker_input(
             update,
             context,
             "❌ استیکر یا آیدی فایل معتبر نفرستادی — یک استیکر را فوروارد کن یا file_id را بنویس.",
-            "🎨 استیکر یونا را بفرست (فوروارد کن) یا آیدی فایلش (file_id) را بنویس.\nبرای انصراف «لغو» را بفرست.",
+            prompt,
         )
         return SETTINGS_YUNA_STICKER
 
-    db.set_setting("yuna_sticker_file_id", file_id)
+    if not register_sticker(key, file_id):
+        await _retry_input(
+            update,
+            context,
+            "❌ این استیکر در این دسته ثبت نشد (شاید قبلاً ثبت شده باشد).",
+            prompt,
+        )
+        return SETTINGS_YUNA_STICKER
+
+    context.user_data.pop("st_yuna_sticker_cat", None)
     await _edit_by_id(
         context,
         context.user_data.get("st_chat"),
         context.user_data.get("st_msg"),
-        "✅ استیکر یونا ثبت شد؛ گاه‌به‌گاه همراه پیام گاه‌به‌گاه می‌رود.\n\n"
-        + _yuna_section_text(),
-        _yuna_section_keyboard(),
+        f"✅ استیکر در دسته‌ی «{label}» ثبت شد.\n\n"
+        + _yuna_sticker_category_text(key),
+        _yuna_sticker_category_keyboard(key),
+    )
+    return SETTINGS_PANEL
+
+
+@owner_only
+async def receive_yuna_sticker_cat_input(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> int:
+    """ب۵+: دریافت اسم دسته‌ی تازه‌ی استیکر یونا از مالک."""
+    cancel_state = await _handle_text_cancel(update, context)
+    if cancel_state is not None:
+        return cancel_state
+
+    from ...yuna_stickers import add_custom_category
+    from .panel import _yuna_stickers_keyboard, _yuna_stickers_text
+
+    message = update.message
+    label = ((message.text if message else "") or "").strip()
+    prompt = "🏷 اسم دسته‌ی تازه‌ی استیکر را بنویس (مثلاً «😴 خواب‌آلود»).\nبرای انصراف «لغو» را بفرست."
+    new_key = add_custom_category(label) if label else ""
+    if not new_key:
+        await _retry_input(
+            update,
+            context,
+            "❌ این اسم معتبر نیست یا قبلاً دسته‌ای با این اسم ساخته‌ای.",
+            prompt,
+        )
+        return SETTINGS_YUNA_STICKER_CAT
+
+    await _edit_by_id(
+        context,
+        context.user_data.get("st_chat"),
+        context.user_data.get("st_msg"),
+        "✅ دسته‌ی تازه ساخته شد؛ حالا استیکرش را ثبت کن.\n\n"
+        + _yuna_stickers_text(),
+        _yuna_stickers_keyboard(),
     )
     return SETTINGS_PANEL
