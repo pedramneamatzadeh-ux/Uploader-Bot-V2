@@ -15,6 +15,8 @@ from ...constants import (
     SETTINGS_ADMIN,
     SETTINGS_API_URL,
     SETTINGS_CAPTION_TEXT,
+    SETTINGS_YUNA_STICKER,
+    SETTINGS_YUNA_TEXT,
     SETTINGS_SUMMARY_PHOTO_CHAT,
     SETTINGS_CHANNEL,
     SETTINGS_DB_CHAT,
@@ -241,6 +243,189 @@ def _caption_keyboard() -> InlineKeyboardMarkup:
         [ib("👁 پیش‌نمایش کپشن فعال", callback_data="st:cap_preview", style="primary")]
     )
     rows.append([ib("🔙 بازگشت", callback_data="st:panel")])
+    return InlineKeyboardMarkup(rows)
+
+
+# ============================================================================
+# ب۵ — بخش «🌿 یونا» در تنظیمات مالک: پیام گاه‌به‌گاه + متن‌های چرخان یونا
+# (تصمیم مالک بند ۰.۹: دسته‌بندی بر اساس موقعیت، مشاهده/حذف/افزودن؛
+# متن‌های پیش‌فرض در کد می‌مانند و ویرایش مالک در settings با کلید
+# yuna_texts روی آن‌ها سوار می‌شود — bot/yuna_texts.py)
+# ============================================================================
+def _yuna_section_text() -> str:
+    from ...services.yuna_panel import PROACTIVE_DAILY_CAP, proactive_settings
+    from ...yuna_texts import TEXT_CATEGORIES, get_overrides
+
+    settings = proactive_settings()
+    overrides = get_overrides()
+    lines = [
+        "🌿 یونا — تنظیمات",
+        "─" * 26,
+        "💌 پیام گاه‌به‌گاه: "
+        + ("روشن ✅" if settings["enabled"] else "خاموش 🔕"),
+        f"⏳ فاصله هر کاربر: {settings['interval_days']} روز"
+        f" • سقف روزانه: {PROACTIVE_DAILY_CAP} نفر"
+        f" • امروز: {db.count_yuna_proactive_today()} پیام",
+        "🎨 استیکر یونا: "
+        + ("ثبت شده ✅ (گاه‌به‌گاه با پیام می‌رود)" if settings["sticker_file_id"] else "ثبت نشده"),
+        "",
+        f"✍️ متن‌ها: {len(TEXT_CATEGORIES)} دسته"
+        + (
+            f" • {len(overrides)} دسته ویرایش مالک فعال"
+            if overrides
+            else " • همه پیش‌فرض کد"
+        ),
+    ]
+    return "\n".join(lines)
+
+
+def _yuna_section_keyboard() -> InlineKeyboardMarkup:
+    from ...services.yuna_panel import (
+        PROACTIVE_INTERVAL_CHOICES,
+        proactive_settings,
+    )
+
+    settings = proactive_settings()
+    interval = settings["interval_days"]
+    rows = [
+        [
+            ib(
+                "💌 پیام گاه‌به‌گاه: روشن ✅"
+                if settings["enabled"]
+                else "💌 پیام گاه‌به‌گاه: خاموش 🔕",
+                callback_data="st:ytoggle",
+                style="success" if settings["enabled"] else "danger",
+            )
+        ],
+        [
+            ib(
+                ("✅ " if interval == days else "") + f"{days} روز",
+                callback_data=f"st:yinterval:{days}",
+                style="success" if interval == days else "primary",
+            )
+            for days in PROACTIVE_INTERVAL_CHOICES
+        ],
+        [ib("📨 ارسال آزمایشی به من", callback_data="st:ytest", style="primary")],
+    ]
+    if settings["sticker_file_id"]:
+        rows.append(
+            [
+                ib(
+                    "♻️ عوض‌کردن استیکر یونا",
+                    callback_data="st:ystick",
+                    style="primary",
+                ),
+                ib(
+                    "🗑 حذف استیکر",
+                    callback_data="st:ysticker_del",
+                    style="danger",
+                ),
+            ]
+        )
+    else:
+        rows.append(
+            [ib("🎨 ثبت استیکر یونا", callback_data="st:ystick", style="primary")]
+        )
+    rows.append(
+        [ib("✍️ دسته‌های متن‌ها", callback_data="st:ytcats", style="success")]
+    )
+    rows.append([ib("🔙 بازگشت", callback_data="st:panel")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _yuna_categories_text() -> str:
+    from ...yuna_texts import TEXT_CATEGORIES, get_overrides, get_pool
+
+    overrides = get_overrides()
+    lines = [
+        "✍️ متن‌های یونا — دسته‌ها",
+        "─" * 26,
+        "روی هر دسته بزن تا متن‌هایش را ببینی، حذف یا اضافه کنی."
+        + (
+            f" ({len(overrides)} دسته الان ویرایش مالک دارد)"
+            if overrides
+            else " (فعلاً همه پیش‌فرض کد است)"
+        ),
+        "",
+    ]
+    for idx, (key, label) in enumerate(TEXT_CATEGORIES, 1):
+        mark = " ✏️" if key in overrides else ""
+        lines.append(f"{idx}. {label}{mark}: {len(get_pool(key))} متن")
+    return "\n".join(lines)
+
+
+def _yuna_categories_keyboard() -> InlineKeyboardMarkup:
+    from ...yuna_texts import TEXT_CATEGORIES, get_overrides, get_pool
+
+    overrides = get_overrides()
+    rows = []
+    for key, label in TEXT_CATEGORIES:
+        mark = " ✏️" if key in overrides else ""
+        rows.append(
+            ib(
+                f"{label}{mark} ({len(get_pool(key))})",
+                callback_data=f"st:ytcat:{key}",
+                style="primary",
+            )
+        )
+    keyboard = [rows[i : i + 2] for i in range(0, len(rows), 2)]
+    keyboard.append([ib("🔙 بازگشت", callback_data="st:yuna")])
+    return InlineKeyboardMarkup(keyboard)
+
+
+def _yuna_category_text(key: str) -> str:
+    from ...yuna_texts import category_label, get_pool, has_override
+
+    pool = get_pool(key)
+    lines = [
+        f"✍️ {category_label(key)}",
+        "─" * 26,
+        "وضعیت: "
+        + (
+            "ویرایش مالک فعال است ✏️"
+            if has_override(key)
+            else "پیش‌فرض کد (هنوز ویرایش نکرده‌ای)"
+        ),
+        f"متن‌های فعلی ({len(pool)}):",
+        "",
+    ]
+    shown = pool[:10]
+    for idx, text in enumerate(shown, 1):
+        lines.append(f"{idx}. {_caption_short(text, 140)}")
+    if len(pool) > len(shown):
+        lines.append(f"… و {len(pool) - len(shown)} متن دیگر")
+    return "\n".join(lines)
+
+
+def _yuna_category_keyboard(key: str) -> InlineKeyboardMarkup:
+    from ...yuna_texts import get_pool, has_override
+
+    pool = get_pool(key)
+    rows = []
+    for idx in range(min(len(pool), 10)):
+        rows.append(
+            [
+                ib(
+                    f"🗑 حذف متن {idx + 1}",
+                    callback_data=f"st:ytdel:{key}:{idx}",
+                    style="danger",
+                )
+            ]
+        )
+    rows.append(
+        [ib("➕ افزودن متن تازه", callback_data=f"st:ytadd:{key}", style="success")]
+    )
+    if has_override(key):
+        rows.append(
+            [
+                ib(
+                    "↩️ بازنشانی به پیش‌فرض کد",
+                    callback_data=f"st:ytreset:{key}",
+                    style="primary",
+                )
+            ]
+        )
+    rows.append([ib("🔙 بازگشت به دسته‌ها", callback_data="st:ytcats")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -879,6 +1064,179 @@ async def _dispatch_settings(context, query) -> int:
             await query.answer(toast, show_alert=True)
         except TelegramError:
             pass
+        return SETTINGS_PANEL
+
+    # --- ب۵: بخش «🌿 یونا» (پیام گاه‌به‌گاه + متن‌های یونا + استیکر) ---
+    if action == "yuna":
+        return await _show_section(
+            context, query, _yuna_section_text(), _yuna_section_keyboard()
+        )
+
+    if action == "ytoggle":
+        from ...services.yuna_panel import proactive_settings
+
+        enabled = not proactive_settings()["enabled"]
+        db.set_setting("yuna_proactive_enabled", enabled)
+        try:
+            await query.answer(
+                "💌 پیام گاه‌به‌گاه یونا روشن شد"
+                if enabled
+                else "🔕 پیام گاه‌به‌گاه یونا خاموش شد"
+            )
+        except TelegramError:
+            pass
+        return await _show_section(
+            context, query, _yuna_section_text(), _yuna_section_keyboard()
+        )
+
+    if action.startswith("yinterval:"):
+        from ...services.yuna_panel import PROACTIVE_INTERVAL_CHOICES
+
+        try:
+            days = int(action.split(":", 1)[1])
+        except (TypeError, ValueError):
+            days = 0
+        if days in PROACTIVE_INTERVAL_CHOICES:
+            db.set_setting("yuna_proactive_interval_days", days)
+            toast = f"⏳ فاصله هر کاربر: {days} روز"
+        else:
+            toast = "❌ فاصله نامعتبر بود."
+        try:
+            await query.answer(toast)
+        except TelegramError:
+            pass
+        return await _show_section(
+            context, query, _yuna_section_text(), _yuna_section_keyboard()
+        )
+
+    if action == "ytest":
+        from ...services.yuna_panel import send_yuna_tip
+
+        sent_ok = await send_yuna_tip(
+            context.bot, query.from_user.id, context=context, record=False
+        )
+        try:
+            await query.answer(
+                "📨 پیام آزمایشی فرستاده شد" if sent_ok else "❌ ارسال آزمایشی ناموفق بود",
+                show_alert=not sent_ok,
+            )
+        except TelegramError:
+            pass
+        return await _show_section(
+            context, query, _yuna_section_text(), _yuna_section_keyboard()
+        )
+
+    if action == "ystick":
+        await _show_prompt(
+            context,
+            query,
+            "🎨 استیکر یونا را بفرست (فوروارد کن) یا آیدی فایلش (file_id) را بنویس.\n\n"
+            "این استیکر گاه‌به‌گاه همراه پیام گاه‌به‌گاه فرستاده می‌شود، نه در هر پیام.\n"
+            "برای انصراف «لغو» را بفرست.",
+        )
+        return SETTINGS_YUNA_STICKER
+
+    if action == "ysticker_del":
+        db.set_setting("yuna_sticker_file_id", "")
+        try:
+            await query.answer("🗑 استیکر یونا حذف شد.")
+        except TelegramError:
+            pass
+        return await _show_section(
+            context, query, _yuna_section_text(), _yuna_section_keyboard()
+        )
+
+    if action == "ytcats":
+        return await _show_section(
+            context, query, _yuna_categories_text(), _yuna_categories_keyboard()
+        )
+
+    if action.startswith("ytcat:"):
+        from ...yuna_texts import TEXT_CATEGORIES
+
+        key = action.split(":", 1)[1]
+        if key not in {cat_key for cat_key, _ in TEXT_CATEGORIES}:
+            await query.answer(Msg.INVALID_COMMAND, show_alert=True)
+            return SETTINGS_PANEL
+        return await _show_section(
+            context,
+            query,
+            _yuna_category_text(key),
+            _yuna_category_keyboard(key),
+        )
+
+    if action.startswith("ytadd:"):
+        from ...yuna_texts import TEXT_CATEGORIES, category_label
+
+        key = action.split(":", 1)[1]
+        if key not in {cat_key for cat_key, _ in TEXT_CATEGORIES}:
+            await query.answer(Msg.INVALID_COMMAND, show_alert=True)
+            return SETTINGS_PANEL
+        context.user_data["st_yuna_cat"] = key
+        await _show_prompt(
+            context,
+            query,
+            f"✍️ متن تازه برای دسته‌ی «{category_label(key)}» را بفرست.\n\n"
+            "کوتاه بنویس (مثل بقیه‌ی متن‌های یونا).\n"
+            "برای انصراف «لغو» را بفرست.",
+        )
+        return SETTINGS_YUNA_TEXT
+
+    if action.startswith("ytdel:"):
+        from ...yuna_texts import get_pool, save_category_texts
+
+        parts = action.split(":")
+        key = parts[1] if len(parts) > 1 else ""
+        try:
+            idx = int(parts[2]) if len(parts) > 2 else -1
+        except ValueError:
+            idx = -1
+        pool = get_pool(key) if key else []
+        if not (0 <= idx < len(pool)):
+            toast = "❌ این متن پیدا نشد."
+        elif len(pool) <= 1:
+            toast = "⚠️ آخرین متن دسته را نمی‌توان حذف کرد."
+        else:
+            pool.pop(idx)
+            save_category_texts(key, pool)
+            toast = "🗑 متن حذف شد."
+        try:
+            await query.answer(toast)
+        except TelegramError:
+            pass
+        if not pool:
+            return await _show_section(
+                context, query, _yuna_categories_text(), _yuna_categories_keyboard()
+            )
+        return await _show_section(
+            context, query, _yuna_category_text(key), _yuna_category_keyboard(key)
+        )
+
+    if action.startswith("ytreset_yes:"):
+        from ...yuna_texts import reset_category
+
+        key = action.split(":", 1)[1]
+        reset_category(key)
+        try:
+            await query.answer("↩️ به پیش‌فرض کد برگشت.")
+        except TelegramError:
+            pass
+        return await _show_section(
+            context,
+            query,
+            _yuna_category_text(key),
+            _yuna_category_keyboard(key),
+        )
+
+    if action.startswith("ytreset:"):
+        key = action.split(":", 1)[1]
+        await _safe_edit(
+            query,
+            "❓ ویرایش مالک این دسته پاک شود و متن‌ها به پیش‌فرض کد برگردند؟",
+            settings_confirm_keyboard(
+                f"st:ytreset_yes:{key}", f"st:ytcat:{key}"
+            ),
+        )
         return SETTINGS_PANEL
 
     if action == "api_new":

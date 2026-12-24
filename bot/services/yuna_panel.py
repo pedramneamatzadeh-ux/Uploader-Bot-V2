@@ -9,13 +9,15 @@
 کلمه‌ی یونا وسط یک فلو (مثلاً متن گزارش) پنل را باز نکند.
 """
 
+import asyncio
 import logging
 import os
+import random
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from telegram import InlineKeyboardMarkup, Update
-from telegram.error import TelegramError
+from telegram.error import Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
 from ..config import config
@@ -870,6 +872,160 @@ async def _notify_admins_new_ticket(
             await context.bot.send_message(admin_id, note, reply_markup=markup)
         except TelegramError:
             logger.debug("اطلاع تیکت تازه به %s نرسید", admin_id)
+
+
+# ---------------------------------------------------------------------------
+# فاز ب۵: پیام‌های گاه‌به‌گاه یونا + معرفی پنل بعد از اولین دانلود
+# ---------------------------------------------------------------------------
+PROACTIVE_DAILY_CAP = 30  # تصمیم مالک (بند ۰.۶): حداکثر ۳۰ نفر در روز
+PROACTIVE_INTERVAL_CHOICES = (7, 10, 14, 30)  # روز؛ پیش‌فرض ۱۰
+
+
+def _setting_bool(key: str, default: bool) -> bool:
+    try:
+        value = db.get_setting(key, default)
+    except Exception:  # noqa: BLE001 — تنظیمات نباید حلقه را بشکند
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on", "روشن", "فعال")
+    return default
+
+
+def proactive_settings() -> Dict[str, Any]:
+    """تنظیمات پیام گاه‌به‌گاه از جدول settings (پنل تنظیمات مالک).
+
+    کلیدها: yuna_proactive_enabled (پیش‌فرض روشن)،
+    yuna_proactive_interval_days (یکی از ۷/۱۰/۱۴/۳۰، پیش‌فرض ۱۰)،
+    yuna_sticker_file_id (استیکر گاه‌به‌گاه یونا، اختیاری).
+    """
+    try:
+        interval_raw = db.get_setting("yuna_proactive_interval_days", 10)
+        interval = int(interval_raw)
+    except Exception:  # noqa: BLE001
+        interval = 10
+    if interval not in PROACTIVE_INTERVAL_CHOICES:
+        interval = 10
+    try:
+        sticker_id = str(db.get_setting("yuna_sticker_file_id", "") or "").strip()
+    except Exception:  # noqa: BLE001
+        sticker_id = ""
+    return {
+        "enabled": _setting_bool("yuna_proactive_enabled", True),
+        "interval_days": interval,
+        "sticker_file_id": sticker_id,
+    }
+
+
+def _open_panel_markup() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [[ib("🌿 باز کردن پنل یونا", callback_data="yuna:open", style="primary")]]
+    )
+
+
+async def send_yuna_tip(
+    bot,
+    user_id: int,
+    context: Optional[ContextTypes.DEFAULT_TYPE] = None,
+    record: bool = True,
+) -> bool:
+    """ارسال یک پیام گاه‌به‌گاه چرخان («tips») به کاربر.
+
+    اگر استیکر یونا در تنظیمات ثبت شده باشد، گاه‌به‌گاه (۲۰٪) قبل از
+    متن فرستاده می‌شود (بند ۷: استیکر فقط گاه‌به‌گاه، نه در هر پیام).
+    کاربری که ربات را بلاک کرده باشد برایش 🔕 ثبت می‌شود تا از چرخه
+    کنار برود. record=False برای «ارسال آزمایشی» پنل تنظیمات است.
+    """
+    text = pick_text("tips", context) or "🌿 راستی، اگه اسمم رو بنویسی پنل مخصوصت باز می‌شه!"
+    sticker_id = proactive_settings().get("sticker_file_id") or ""
+    if sticker_id and random.random() < 0.2:
+        try:
+            await bot.send_sticker(user_id, sticker_id)
+        except TelegramError:
+            logger.debug("ارسال استیکر یونا به %s ناموفق بود (متن باز هم می‌رود)", user_id)
+    try:
+        await bot.send_message(user_id, text, reply_markup=_open_panel_markup())
+    except Forbidden:
+        # بلاک کرده: از چرخه کنار برود تا هر روز برایش تلاش نشود
+        try:
+            db.set_yuna_proactive(user_id, False)
+        except Exception:  # noqa: BLE001
+            logger.debug("ثبت خاموشی خودکار پیام گاه‌به‌گاه ممکن نشد", exc_info=True)
+        return False
+    except TelegramError:
+        logger.debug("ارسال پیام گاه‌به‌گاه یونا به %s ناموفق بود", user_id)
+        return False
+    if record:
+        try:
+            db.record_yuna_proactive(user_id, "tip")
+        except Exception:  # noqa: BLE001 — لاگ نباید ارسال را خراب کند
+            logger.warning("ثبت لاگ پیام گاه‌به‌گاه ناموفق بود", exc_info=True)
+    return True
+
+
+async def run_proactive_batch(bot) -> int:
+    """یک نوبت ارسال روزانه: تا سقف روزانه، به نامزدهای واجد شرایط.
+
+    خروجی: تعداد پیامِ موفق. فاصله‌ی ۱ ثانیه بین ارسال‌ها (ضد فلود،
+    همان الگوی پیام همگانی). اگر کلید اصلی خاموش باشد هیچ کاری نمی‌کند.
+    """
+    settings = proactive_settings()
+    if not settings["enabled"]:
+        return 0
+    remaining = PROACTIVE_DAILY_CAP - db.count_yuna_proactive_today()
+    if remaining <= 0:
+        return 0
+    candidates = db.get_proactive_candidates(
+        remaining, interval_days=settings["interval_days"]
+    )
+    sent = 0
+    for candidate in candidates:
+        user_id = candidate.get("user_id")
+        if not user_id:
+            continue
+        if await send_yuna_tip(bot, int(user_id)):
+            sent += 1
+        await asyncio.sleep(1)
+    if sent:
+        logger.info("پیام گاه‌به‌گاه یونا: %s پیام در این نوبت ارسال شد", sent)
+    return sent
+
+
+async def maybe_send_yuna_intro(
+    context: ContextTypes.DEFAULT_TYPE, user_id: int
+) -> bool:
+    """معرفی یک‌باره‌ی پنل بعد از اولین دانلود (تصمیم مالک، بند ۰.۱۰).
+
+    از هر دو مسیر تحویل (لینک مستقیم و پنل فصل) صدا زده می‌شود و
+    هرگز نباید تحویل فایل را بشکند: خطای ارسال یعنی تلاش در دانلود
+    بعدی (release) — مگر کاربر ربات را بلاک کرده باشد.
+    """
+    try:
+        if not db.claim_yuna_intro(user_id):
+            return False
+    except Exception:  # noqa: BLE001 — معرفی نباید تحویل را بشکند
+        logger.warning("چک‌کردن معرفی پنل یونا ممکن نشد", exc_info=True)
+        return False
+    text = pick_text("intro_first_download", context) or (
+        "🌿 من یونام! اگه توی ربات اسمم رو بنویسی، پنل مخصوصت باز می‌شه."
+    )
+    try:
+        await context.bot.send_message(
+            user_id, text, reply_markup=_open_panel_markup()
+        )
+    except Forbidden:
+        return False
+    except TelegramError:
+        logger.debug("ارسال معرفی پنل یونا به %s ناموفق بود؛ دفعه‌ی بعد", user_id)
+        try:
+            db.release_yuna_intro(user_id)
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+    return True
 
 
 async def _finish_request(

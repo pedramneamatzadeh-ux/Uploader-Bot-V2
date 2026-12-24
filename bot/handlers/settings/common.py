@@ -216,9 +216,27 @@ def _panel_text() -> str:
             f"🗄️ دیتابیس‌های سفارشی: {len(databases)}",
             # R55: حالت کپشن سفارشی فایل‌ها (به‌جای تاگل سادهٔ R46)
             "🧾 کپشن فایل‌ها: " + _caption_mode_short(),
+            # ب۵: وضعیت یونا (پیام گاه‌به‌گاه + ویرایش متن‌ها)
+            "🌿 یونا: " + _yuna_short(),
             f"🧩 نسخه: {BOT_VERSION} ({BOT_VERSION_DATE})",
         ]
     )
+
+
+def _yuna_short() -> str:
+    """ب۵: برچسب کوتاه وضعیت یونا برای صفحهٔ اصلی تنظیمات."""
+    try:
+        from ...services.yuna_panel import proactive_settings
+        from ...yuna_texts import get_overrides
+
+        settings = proactive_settings()
+        overrides = len(get_overrides())
+        pro = "روشن" if settings["enabled"] else "خاموش"
+        texts = f"{overrides} دسته ویرایش مالک" if overrides else "متن‌ها پیش‌فرض کد"
+        return f"پیام گاه‌به‌گاه {pro} • {texts}"
+    except Exception:  # noqa: BLE001 — پنل نباید بشکند
+        logger.debug("خواندن وضعیت یونا ناموفق بود", exc_info=True)
+        return "نامشخص"
 
 
 def _caption_mode_short() -> str:

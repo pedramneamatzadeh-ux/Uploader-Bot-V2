@@ -245,6 +245,14 @@ async def deliver_files_for_session(
     if sent_count:
         db.record_download(session_id, user.id)
 
+        # فاز ب۵: معرفی یک‌باره‌ی پنل یونا بعد از اولین دانلود (تصمیم مالک)
+        try:
+            from .yuna_panel import maybe_send_yuna_intro
+
+            await maybe_send_yuna_intro(context, user.id)
+        except Exception:  # noqa: BLE001 — معرفی نباید تحویل را بشکند
+            logger.warning("معرفی پنل یونا ناموفق بود", exc_info=True)
+
         final_text = build_final_text(upload_data, sent_count)
 
         final_msg = await message.reply_text(

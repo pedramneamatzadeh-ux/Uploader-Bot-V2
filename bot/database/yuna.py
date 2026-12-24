@@ -1089,3 +1089,115 @@ class YunaMixin:
                 """,
                 (user_id, 1 if enabled else 0),
             )
+
+    # ------------------------------------------------------------------
+    # پیام‌های گاه‌به‌گاه (فاز ب۵): لاگ ارسال + نامزدهای واجد شرایط
+    # ------------------------------------------------------------------
+    def record_yuna_proactive(
+        self, user_id: int, kind: str = "tip"
+    ) -> None:
+        """ثبت ارسال پیام گاه‌به‌گاه (برای فاصله‌ی حداقل و سقف روزانه)."""
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO yuna_proactive_log (user_id, kind)
+                VALUES (?, ?)
+                """,
+                (user_id, str(kind or "tip")[:32]),
+            )
+
+    def count_yuna_proactive_today(self) -> int:
+        """تعداد پیام گاه‌به‌گاهِ ارسال‌شده در روز جاری (UTC)."""
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*) FROM yuna_proactive_log
+                WHERE date(sent_at) = date('now')
+                """
+            ).fetchone()
+        return int(row[0] or 0) if row else 0
+
+    def get_proactive_candidates(
+        self,
+        limit: int,
+        interval_days: int = 10,
+        active_days: int = 60,
+    ) -> List[Dict[str, Any]]:
+        """کاربران واجد شرایط پیام گاه‌به‌گاه، به‌صورت تصادفی.
+
+        شرایط: پیام گاه‌به‌گاه برایشان روشن، در `active_days` روز اخیر
+        فعال بوده‌اند، و از آخرین پیام گاه‌به‌گاهشان دست‌کم
+        `interval_days` روز گذشته (یا هرگز پیامی نگرفته‌اند).
+        """
+        if limit <= 0:
+            return []
+        interval_days = max(1, int(interval_days or 10))
+        active_days = max(1, int(active_days or 60))
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT u.user_id, u.username
+                FROM users u
+                WHERE COALESCE(u.yuna_proactive, 1) = 1
+                  AND datetime(u.last_activity) >= datetime('now', ?)
+                  AND NOT EXISTS (
+                        SELECT 1 FROM yuna_proactive_log p
+                        WHERE p.user_id = u.user_id
+                          AND datetime(p.sent_at) >= datetime('now', ?)
+                  )
+                ORDER BY RANDOM()
+                LIMIT ?
+                """,
+                (f"-{active_days} days", f"-{interval_days} days", int(limit)),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------
+    # معرفی پنل بعد از اولین دانلود (فاز ب۵)
+    # ------------------------------------------------------------------
+    def claim_yuna_intro(self, user_id: int) -> bool:
+        """ادعای اتمیک «معرفی پنل هنوز ارسال نشده»؛ True فقط یک‌بار.
+
+        اگر کاربر هنوز ردیفی ندارد (تماس اولش همین دانلود بوده)، ردیف
+        با مقدار ۱ ساخته و claim موفق حساب می‌شود.
+        """
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE users SET yuna_intro_sent = 1
+                WHERE user_id = ? AND COALESCE(yuna_intro_sent, 0) = 0
+                """,
+                (user_id,),
+            )
+            if cursor.rowcount > 0:
+                return True
+            row = connection.execute(
+                "SELECT yuna_intro_sent FROM users WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                connection.execute(
+                    """
+                    INSERT INTO users (user_id, yuna_intro_sent)
+                    VALUES (?, 1)
+                    """,
+                    (user_id,),
+                )
+                return True
+        return False
+
+    def release_yuna_intro(self, user_id: int) -> None:
+        """برگرداندن ادعای معرفی (ارسال ناموفق ماند؛ دانلود بعدی تلاش می‌کند)."""
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE users SET yuna_intro_sent = 0 WHERE user_id = ?",
+                (user_id,),
+            )
+
+    def get_yuna_intro_sent(self, user_id: int) -> bool:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT yuna_intro_sent FROM users WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        return bool(row and row[0])

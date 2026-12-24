@@ -62,6 +62,7 @@ TEXT_CATEGORIES = [
     ("surprise_only", "🎲 غافلگیری تک‌فصل"),
     ("surprise_only_movie", "🎲 غافلگیری تک‌سینمایی"),
     ("tips", "💌 پیام‌های گاه‌به‌گاه"),
+    ("intro_first_download", "🌿 معرفی پنل بعد از اولین دانلود"),
     ("error_soft", "🌿 خطاهای نرم"),
     ("coming_soon", "🌿 به‌زودی"),
 ]
@@ -256,6 +257,11 @@ DEFAULT_TEXTS: Dict[str, List[str]] = {
         "🕘 تاریخچه‌ی دانلودت توی پنل منه؛ هر وقت خواستی برگردی سراغ یه فصل، اونجاست.",
         "🐾 شیرو می‌گه امروز یه انیمه‌ی خوب حقته؛ یه سر به پنل بزن!",
     ],
+    "intro_first_download": [
+        "اولین فایلت رو گرفتی! 🎉 راستی، من یونا هستم 🌿 اگه توی همین ربات اسمم رو بنویسی («یونا»)، پنل مخصوص خودت باز می‌شه: تاریخچه‌ی دانلودت، علاقه‌مندی‌ها، درخواست انیمه، پشتیبانی و حتی یه انتخاب شانسی 🎲",
+        "رسید دستت؟ 🐾 من یونا‌م! از این به بعد هر وقت اسمم رو توی ربات صدا بزنی، پنل کوچولوی مخصوصت باز می‌شه و همه‌ی چیزای خودت اونجاست 🌿",
+        "آفرین، اولین دانلودت انجام شد 📥 یه راز کوچیک: فقط کافیه بنویسی «یونا» تا پنل مخصوصت بیاد؛ تاریخچه، ستاره‌ها و کلی امکان دیگه اونجاست 📚",
+    ],
     "error_soft": [
         "اوه... این لینک انگار دیگه سر جاش نیست. از کانال دوباره بازش کن 🌿",
         "این یکی پیدا نشد 🐾 شاید ادمین تازه جابه‌جاش کرده؛ از پست کانال دوباره بیا.",
@@ -300,6 +306,58 @@ def get_pool(key: str) -> List[str]:
     if override:
         return override
     return list(DEFAULT_TEXTS.get(key) or [])
+
+
+# ---------------------------------------------------------------------------
+# ب۵: ذخیره‌ی ویرایش مالک از پنل تنظیمات «✍️ متن‌های یونا»
+# ---------------------------------------------------------------------------
+def get_overrides() -> Dict[str, List[str]]:
+    """نگاشت فعال ویرایش‌های مالک (کلید → متن‌ها)؛ خالی یعنی همه پیش‌فرض کد."""
+    return _load_overrides()
+
+
+def has_override(key: str) -> bool:
+    return bool(_load_overrides().get(key))
+
+
+def category_label(key: str) -> str:
+    for cat_key, label in TEXT_CATEGORIES:
+        if cat_key == key:
+            return label
+    return key
+
+
+def save_category_texts(key: str, texts: List[str]) -> bool:
+    """ذخیره‌ی استخر یک دسته به‌عنوان ویرایش مالک (روی پیش‌فرض سوار می‌شود).
+
+    متن‌های خالی/تکراری حذف می‌شوند؛ اگر چیزی نماند، ویرایش آن دسته
+    پاک می‌شود (برمی‌گردد به پیش‌فرض کد). False یعنی کلید ناشناخته یا DB خطا داد.
+    """
+    if key not in {cat_key for cat_key, _ in TEXT_CATEGORIES}:
+        return False
+    cleaned: List[str] = []
+    for text in texts or []:
+        value = str(text or "").strip()[:500]
+        if value and value not in cleaned:
+            cleaned.append(value)
+    try:
+        from .database import db
+
+        overrides = _load_overrides()
+        if cleaned:
+            overrides[key] = cleaned
+        else:
+            overrides.pop(key, None)
+        db.set_setting(SETTINGS_KEY, overrides)
+        return True
+    except Exception:  # noqa: BLE001 — ذخیره نباید پنل تنظیمات را بشکند
+        logger.warning("ذخیره‌ی متن‌های یونا ناموفق بود", exc_info=True)
+        return False
+
+
+def reset_category(key: str) -> bool:
+    """حذف ویرایش مالک یک دسته؛ دسته به پیش‌فرض کد برمی‌گردد."""
+    return save_category_texts(key, [])
 
 
 def pick_text(key: str, context=None) -> str:

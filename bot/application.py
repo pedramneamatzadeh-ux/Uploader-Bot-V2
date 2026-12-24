@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 
@@ -67,6 +68,8 @@ from .constants import (
     SETTINGS_DB_CHAT,
     SETTINGS_API_URL,
     SETTINGS_CAPTION_TEXT,
+    SETTINGS_YUNA_STICKER,
+    SETTINGS_YUNA_TEXT,
     SETTINGS_SUMMARY_PHOTO_CHAT,
     SETTINGS_DB_NAME,
     SETTINGS_DURATION,
@@ -173,6 +176,8 @@ from .handlers.settings import (
     receive_db_name_input,
     receive_api_url_input,
     receive_caption_text_input,
+    receive_yuna_sticker_input,
+    receive_yuna_text_input,
     receive_summary_photo_chat,
     receive_duration_input,
     settings_callback,
@@ -181,6 +186,7 @@ from .services.group_panel import handle_group_panel_callback
 from .services.yuna_admin import handle_yuna_admin_callback, show_yuna_admin
 from .services.yuna_panel import (
     handle_yuna_callback,
+    run_proactive_batch,
     yuna_pending_text,
     yuna_trigger,
 )
@@ -682,6 +688,26 @@ def _build_settings_conversation() -> ConversationHandler:
                 ),
                 _st_callback(),
             ],
+            # ب۵: متن تازه‌ی یونا («✍️ متن‌های یونا» در تنظیمات مالک)
+            SETTINGS_YUNA_TEXT: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    receive_yuna_text_input,
+                ),
+                _st_callback(),
+            ],
+            # ب۵: استیکر یونا (فوروارد استیکر یا متن file_id)
+            SETTINGS_YUNA_STICKER: [
+                MessageHandler(
+                    filters.Sticker,
+                    receive_yuna_sticker_input,
+                ),
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    receive_yuna_sticker_input,
+                ),
+                _st_callback(),
+            ],
         },
         fallbacks=[
             MessageHandler(
@@ -827,8 +853,32 @@ def _build_group_panel_conversation() -> ConversationHandler:
     )
 
 
+async def _yuna_proactive_loop(bot) -> None:
+    """فاز ب۵ (بند ۷ طراحی): نوبت روزانه‌ی پیام گاه‌به‌گاه یونا.
+
+    اولین نوبت کمی بعد از استارت، بعد هر ۲۴ ساعت. سقف روزانه و
+    فاصله‌ی هر کاربر داخل run_proactive_batch رعایت می‌شود؛ خطای یک
+    نوبت حلقه را نمی‌کشد.
+    """
+    await asyncio.sleep(120)
+    while True:
+        try:
+            await run_proactive_batch(bot)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — حلقه نباید بمیرد
+            logger.warning("نوبت پیام گاه‌به‌گاه یونا خطا داد", exc_info=True)
+        await asyncio.sleep(24 * 3600)
+
+
+async def _post_init(application: Application) -> None:
+    application.create_task(_yuna_proactive_loop(application.bot))
+
+
 def build_application() -> Application:
-    application = Application.builder().token(config.BOT_TOKEN).build()
+    application = (
+        Application.builder().token(config.BOT_TOKEN).post_init(_post_init).build()
+    )
 
     quality_pattern = quality_pattern_string()
 
