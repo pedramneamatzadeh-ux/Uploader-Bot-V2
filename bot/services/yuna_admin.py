@@ -557,7 +557,7 @@ async def _render_support_list(
                 f" • 🕐 {fmt_tehran(row.get('created_at'))}"
             )
             lines.append(
-                f"💬 {html.escape(_short(row.get('text'), 90))}"
+                f"💬 {html.escape(_short(_sup_preview_text(row), 90))}"
             )
     else:
         lines.append("تیکتی در این فیلتر نیست 🌿")
@@ -573,7 +573,44 @@ async def _render_support_list(
     )
 
 
-def _sup_detail_text(row: Dict[str, Any]) -> str:
+def _support_thread(messages: list) -> Tuple[list, Dict[Any, list], set]:
+    """تفکیک نخ تیکت: (سؤال‌های کاربر، پاسخ‌ها به‌ازای هر سؤال، شناسه‌های بی‌پاسخ)."""
+    user_messages = []
+    replies: Dict[Any, list] = {}
+    for message in messages or []:
+        if message.get("sender_type") == "user":
+            user_messages.append(message)
+        elif message.get("sender_type") == "admin":
+            replies.setdefault(message.get("reply_to_id"), []).append(message)
+    pending_ids = {
+        m.get("id") for m in user_messages if not replies.get(m.get("id"))
+    }
+    return user_messages, replies, pending_ids
+
+
+def _sup_messages_for(row: Dict[str, Any]) -> list:
+    try:
+        return db.get_support_messages(row.get("id"))
+    except Exception:  # noqa: BLE001 — جزئیات نباید به‌خاطر نخ بشکند
+        logger.debug("خواندن نخ تیکت پشتیبانی ممکن نشد", exc_info=True)
+        return []
+
+
+def _sup_preview_text(row: Dict[str, Any]) -> str:
+    """پیش‌نمایش تیکت در فهرست: سؤالِ بی‌پاسخِ تازه، وگرنه آخرین سؤال."""
+    messages = _sup_messages_for(row)
+    user_messages, _replies, pending_ids = _support_thread(messages)
+    for message in user_messages:
+        if message.get("id") in pending_ids:
+            return str(message.get("text") or "")
+    if user_messages:
+        return str(user_messages[-1].get("text") or "")
+    return str(row.get("text") or "")
+
+
+def _sup_detail_text(
+    row: Dict[str, Any], messages: Optional[list] = None
+) -> str:
     status = str(row.get("status") or "")
     lines = [
         f"🛟 <b>تیکت #{row.get('id')}</b>",
@@ -582,43 +619,129 @@ def _sup_detail_text(row: Dict[str, Any]) -> str:
         f"🕐 ثبت: {fmt_tehran(row.get('created_at'))}",
         f"وضعیت: {_SUP_LABELS.get(status, status)}",
         "",
-        "💬 پیام کاربر:",
-        html.escape(str(row.get("text") or "")),
     ]
-    if row.get("reply_text"):
-        lines.append("")
-        lines.append(
-            f"✍️ پاسخ {html.escape(str(row.get('replied_by_name') or 'تیم'))}:"
-        )
-        lines.append(html.escape(str(row.get("reply_text"))))
-        lines.append(f"🕐 {fmt_tehran(row.get('replied_at'))}")
-    return "\n".join(lines)
+    if messages is None:
+        messages = _sup_messages_for(row)
+    user_messages, replies, pending_ids = _support_thread(messages)
+    if user_messages:
+        # نخ کامل گفتگو: سؤال‌های کاربر شماره‌دار و پاسخ هر سؤال زیرش؛
+        # همین شماره در دکمه‌های «پاسخ به سؤال N» کیبورد جزئیات می‌آید.
+        lines.append("💬 گفتگو:")
+        for idx, message in enumerate(user_messages, 1):
+            badge = (
+                "⏳ بی‌پاسخ"
+                if message.get("id") in pending_ids
+                else "✅ پاسخ داده شد"
+            )
+            lines.append(
+                f"{idx}) 👤 سؤال کاربر • {badge} • 🕐 {fmt_tehran(message.get('created_at'))}"
+            )
+            lines.append(html.escape(_short(message.get("text"), 400)))
+            for reply in replies.get(message.get("id"), []):
+                lines.append(
+                    f"   ✍️ پاسخ {html.escape(str(reply.get('admin_name') or 'تیم'))} • 🕐 {fmt_tehran(reply.get('created_at'))}:"
+                )
+                lines.append(f"   {html.escape(_short(reply.get('text'), 400))}")
+        known_ids = {m.get("id") for m in user_messages}
+        for reply in replies.get(None, []):
+            lines.append(
+                f"✍️ پاسخ {html.escape(str(reply.get('admin_name') or 'تیم'))}:"
+            )
+            lines.append(html.escape(_short(reply.get("text"), 400)))
+        for target_id, target_replies in replies.items():
+            if target_id is None or target_id in known_ids:
+                continue
+            for reply in target_replies:
+                lines.append(
+                    f"✍️ پاسخ {html.escape(str(reply.get('admin_name') or 'تیم'))}:"
+                )
+                lines.append(html.escape(_short(reply.get("text"), 400)))
+    else:
+        # مسیر قدیمی (تیکتِ بدون نخ): همان نمایش تک‌سؤال/تک‌پاسخ قبلی.
+        lines.append("💬 پیام کاربر:")
+        lines.append(html.escape(str(row.get("text") or "")))
+        if row.get("reply_text"):
+            lines.append("")
+            lines.append(
+                f"✍️ پاسخ {html.escape(str(row.get('replied_by_name') or 'تیم'))}:"
+            )
+            lines.append(html.escape(str(row.get("reply_text"))))
+            lines.append(f"🕐 {fmt_tehran(row.get('replied_at'))}")
+    text = "\n".join(lines)
+    if len(text) > 3900:
+        # برش روی مرز خط تا HTML شکسته نشود (سقف پیام تلگرام ۴۰۹۶)
+        kept: list = []
+        total = 0
+        for line in lines:
+            if total + len(line) + 1 > 3900:
+                kept.append("… (ادامه‌ی گفتگو در تیکت هست)")
+                break
+            kept.append(line)
+            total += len(line) + 1
+        text = "\n".join(kept)
+    return text
 
 
-def _sup_detail_keyboard(row: Dict[str, Any]) -> InlineKeyboardMarkup:
+def _sup_detail_keyboard(
+    row: Dict[str, Any], messages: Optional[list] = None
+) -> InlineKeyboardMarkup:
     keyboard = []
     status = str(row.get("status") or "")
-    if status == SUPPORT_OPEN:
+    ticket_id = row.get("id")
+    if status != SUPPORT_CLOSED:
+        if messages is None:
+            messages = _sup_messages_for(row)
+        user_messages, _replies, pending_ids = _support_thread(messages)
+        if user_messages:
+            # برای هر سؤالِ بی‌پاسخ یک دکمه: ادمین انتخاب می‌کند جواب
+            # کدام سؤال را بدهد (شماره‌ها با فهرست گفتگو یکی‌اند).
+            for idx, message in enumerate(user_messages, 1):
+                if message.get("id") in pending_ids:
+                    keyboard.append(
+                        [
+                            ib(
+                                f"✍️ پاسخ به سؤال {idx}: {_short(message.get('text'), 26)}",
+                                callback_data=(
+                                    f"yadmin:sup_reply:{ticket_id}:{message.get('id')}"
+                                ),
+                                style="primary",
+                            )
+                        ]
+                    )
+            if not pending_ids and status == SUPPORT_ANSWERED:
+                # وضعیت «پاسخ‌داده»: ادمین می‌تواند دوباره پاسخ بدهد
+                # (مثلاً توضیح تازه به آخرین سؤال).
+                latest = user_messages[-1]
+                keyboard.append(
+                    [
+                        ib(
+                            f"✍️ پاسخ دوباره به سؤال {len(user_messages)}: {_short(latest.get('text'), 22)}",
+                            callback_data=(
+                                f"yadmin:sup_reply:{ticket_id}:{latest.get('id')}"
+                            ),
+                            style="primary",
+                        )
+                    ]
+                )
+        elif status == SUPPORT_OPEN:
+            # تیکتِ قدیمیِ بدون نخ: دکمه‌ی پاسخ عمومی قبلی.
+            keyboard.append(
+                [
+                    ib(
+                        "✍️ پاسخ دادن",
+                        callback_data=f"yadmin:sup_reply:{ticket_id}",
+                        style="primary",
+                    )
+                ]
+            )
+        # بستن تیکت کار ادمین است و در هر وضعیتِ بسته‌نشده‌ای هست؛
+        # بستن از «پاسخ‌داده» به کاربر اطلاع نمی‌دهد (بی‌صدا)، از «باز»
+        # اطلاع «بسته شد» می‌رود.
         keyboard.append(
             [
                 ib(
-                    "✍️ پاسخ دادن",
-                    callback_data=f"yadmin:sup_reply:{row.get('id')}",
-                    style="primary",
-                ),
-                ib(
                     "❌ بستن تیکت",
-                    callback_data=f"yadmin:sup_close:{row.get('id')}",
-                    style="danger",
-                ),
-            ]
-        )
-    elif status == SUPPORT_ANSWERED:
-        keyboard.append(
-            [
-                ib(
-                    "❌ بستن تیکت",
-                    callback_data=f"yadmin:sup_close:{row.get('id')}",
+                    callback_data=f"yadmin:sup_close:{ticket_id}",
                     style="danger",
                 )
             ]
@@ -651,8 +774,13 @@ async def _render_support_detail(
         )
         await _render(context, chat_id, text, markup, message_id)
         return
+    messages = _sup_messages_for(row)
     await _render(
-        context, chat_id, _sup_detail_text(row), _sup_detail_keyboard(row), message_id
+        context,
+        chat_id,
+        _sup_detail_text(row, messages),
+        _sup_detail_keyboard(row, messages),
+        message_id,
     )
 
 
@@ -660,25 +788,52 @@ async def _notify_user_ticket(
     context: ContextTypes.DEFAULT_TYPE,
     row: Dict[str, Any],
     kind: str,
+    question_text: Optional[str] = None,
+    reply_text: Optional[str] = None,
 ) -> None:
     """اطلاع تیکت به کاربر؛ فقط نام ادمین پاسخ‌دهنده روی جواب می‌آید.
 
     هیچ اطلاعات تماس/اکانتی نمایش داده نمی‌شود (تصمیم مالک).
+
+    اعلان پاسخ (اصلاحیه‌ی ب۴) زیرش دکمه‌ی آبی «💬 سؤال دیگه دارم»
+    دارد: تیکت در وضعیت «پاسخ‌داده» باز می‌ماند و کاربر با این دکمه
+    سؤال بعدی را در همان تیکت می‌پرسد؛ اگر سؤالی ندارد کاری نمی‌کند
+    و بستن نهایی تیکت با ادمین است. question_text/reply_text پاسخِ
+    همین نوبت‌اند (نه لزوماً اولین سؤال/پاسخ تیکت).
     """
+    markup = None
     if kind == SUPPORT_ANSWERED:
         admin_name = str(row.get("replied_by_name") or "").strip()
         head = pick_text("support_answered")
-        text = f"{head}\n\n🎬 سؤال تو:\n{_short(row.get('text'), 300)}"
+        question = question_text if question_text is not None else row.get("text")
+        answer = reply_text if reply_text is not None else row.get("reply_text")
+        text = f"{head}\n\n🎬 سؤال تو:\n{_short(question, 300)}"
         if admin_name:
-            text += f"\n\n🧑‍💼 پاسخ {admin_name}:\n{row.get('reply_text') or ''}"
+            text += f"\n\n🧑‍💼 پاسخ {admin_name}:\n{answer or ''}"
         else:
-            text += f"\n\n🧑‍💼 پاسخ تیم:\n{row.get('reply_text') or ''}"
+            text += f"\n\n🧑‍💼 پاسخ تیم:\n{answer or ''}"
+        hint = pick_text("support_followup_hint")
+        if hint:
+            text += f"\n\n{hint}"
+        markup = InlineKeyboardMarkup(
+            [
+                [
+                    ib(
+                        "💬 سؤال دیگه دارم",
+                        callback_data=f"yuna:sup_ask:{row.get('id')}",
+                        style="primary",
+                    )
+                ]
+            ]
+        )
     elif kind == SUPPORT_CLOSED:
         text = pick_text("support_closed")
     else:
         return
     try:
-        await context.bot.send_message(row.get("user_id"), text)
+        await context.bot.send_message(
+            row.get("user_id"), text, reply_markup=markup
+        )
     except TelegramError:
         logger.debug("اطلاع تیکت پشتیبانی به کاربر نرسید", exc_info=True)
 
@@ -743,23 +898,65 @@ async def handle_admin_pending_text(
             context.user_data.pop(ADMIN_SUP_PENDING_KEY, None)
             ticket_id = int(sup_pending.get("ticket_id") or 0)
             row = db.get_support_ticket(ticket_id)
-            if row and str(row.get("status") or "") == SUPPORT_OPEN:
+            if row and str(row.get("status") or "") != SUPPORT_CLOSED:
+                # سؤال هدف: همان که ادمین از لیست انتخاب کرده؛ اگر
+                # پرامپت قدیمی بی‌هدف است، آخرین سؤالِ بی‌پاسخ (وگرنه
+                # آخرین سؤال برای پاسخِ دوباره در وضعیت پاسخ‌داده).
+                messages = db.get_support_messages(ticket_id)
+                user_messages, _replies, pending_ids = (
+                    _support_thread(messages)
+                )
+                target = None
+                # توجه: message_id در pending، شناسه‌ی پیام پنل است؛
+                # شناسه‌ی سؤال در کلید جداگانه‌ی question_id نگه داشته می‌شود.
+                wanted = sup_pending.get("question_id")
+                if wanted:
+                    for message in user_messages:
+                        if int(message.get("id") or 0) == int(wanted):
+                            target = message
+                            break
+                if target is None and user_messages:
+                    pending_msgs = [
+                        m
+                        for m in user_messages
+                        if m.get("id") in pending_ids
+                    ]
+                    target = pending_msgs[-1] if pending_msgs else user_messages[-1]
                 admin = update.effective_user
-                if db.answer_support_ticket(
-                    ticket_id,
-                    reply_text,
-                    admin_id=admin.id if admin else sup_pending.get("admin_id"),
-                    admin_name=_admin_display_name(admin),
-                ):
+                answered_ok = False
+                question_text = None
+                if target is not None:
+                    question_text = str(target.get("text") or "")
+                    answered_ok = db.answer_support_question(
+                        ticket_id,
+                        int(target.get("id") or 0),
+                        reply_text,
+                        admin_id=admin.id if admin else sup_pending.get("admin_id"),
+                        admin_name=_admin_display_name(admin),
+                    )
+                else:
+                    # تیکتِ قدیمیِ بدون نخ: رابط سازگار سؤال را می‌سازد.
+                    answered_ok = db.answer_support_ticket(
+                        ticket_id,
+                        reply_text,
+                        admin_id=admin.id if admin else sup_pending.get("admin_id"),
+                        admin_name=_admin_display_name(admin),
+                    )
+                if answered_ok:
                     answered_row = db.get_support_ticket(ticket_id) or row
                     await _notify_user_ticket(
-                        context, answered_row, SUPPORT_ANSWERED
+                        context,
+                        answered_row,
+                        SUPPORT_ANSWERED,
+                        question_text=question_text,
+                        reply_text=reply_text,
                     )
                     await _render_support_detail(
                         context,
                         sup_pending.get("chat_id"),
                         ticket_id,
-                        sup_pending.get("message_id"),
+                        sup_pending.get("panel_message_id")
+                        or sup_pending.get("message_id"),
                     )
             return True
 
@@ -933,30 +1130,61 @@ async def handle_yuna_admin_callback(
         return YUNA_ADMIN_PANEL
 
     if data.startswith("yadmin:sup_reply:"):
-        ticket_id = _id_from(data, "yadmin:sup_reply:")
-        if ticket_id is None:
+        # قالب تازه: yadmin:sup_reply:{ticket}:{question_id}
+        # قالب قدیمی: yadmin:sup_reply:{ticket} (بدون سؤال مشخص)
+        parts = data.split(":")
+        try:
+            ticket_id = int(parts[2]) if len(parts) > 2 else 0
+        except ValueError:
+            ticket_id = 0
+        try:
+            question_id = int(parts[3]) if len(parts) > 3 else 0
+        except ValueError:
+            question_id = 0
+        if not ticket_id:
             await _answer(query)
             return YUNA_ADMIN_PANEL
         row = db.get_support_ticket(ticket_id)
-        if not row or str(row.get("status") or "") != SUPPORT_OPEN:
-            await _answer(query, "این تیکت قبلاً رسیدگی شده 🌿", alert=True)
+        messages = _sup_messages_for(row) if row else []
+        user_messages, _replies, _pending = _support_thread(messages)
+        target = None
+        if question_id:
+            for message in user_messages:
+                if int(message.get("id") or 0) == question_id:
+                    target = message
+                    break
+        if (
+            not row
+            or str(row.get("status") or "") == SUPPORT_CLOSED
+            or (question_id and target is None)
+        ):
+            await _answer(
+                query,
+                "این تیکت بسته شده یا سؤال انتخابی پیدا نشد 🌿",
+                alert=True,
+            )
             await _render_support_detail(context, chat_id, ticket_id, message_id)
             return YUNA_ADMIN_PANEL
         await _answer(query)
         try:
             context.user_data[ADMIN_SUP_PENDING_KEY] = {
                 "ticket_id": ticket_id,
+                "question_id": target.get("id") if target else None,
                 "admin_id": query.from_user.id,
                 "chat_id": chat_id,
                 "message_id": message_id,
+                "panel_message_id": message_id,
                 "expires": time.time() + PENDING_TTL,
             }
         except (AttributeError, TypeError):
             pass
+        shown_question = (
+            str(target.get("text") or "") if target else str(row.get("text") or "")
+        )
         text = (
             f"✍️ پاسخ تیکت #{ticket_id} "
             f"({html.escape(_requester_label(row))}):\n\n"
-            f"💬 {html.escape(_short(row.get('text'), 300))}\n\n"
+            f"💬 {html.escape(_short(shown_question, 300))}\n\n"
             "متن پاسخ را بفرست:"
         )
         markup = InlineKeyboardMarkup(
