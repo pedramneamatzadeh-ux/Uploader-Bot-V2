@@ -16,6 +16,8 @@
 | `yuna_sticker_favorite.webp` | علاقه‌مندی ⭐ |
 | `yuna_sticker_bye.webp` | خداحافظی/شب‌بخیر 🌙 |
 
+**پک منتشرشده:** [t.me/addstickers/Yunapi](https://t.me/addstickers/Yunapi) 🌿
+
 ## ساخت پک در تلگرام (کار مالک، یک‌بار)
 
 > ⚠️ اصلاح روش (بررسی ۲۰۲۶-۱۲-۲۳): دستور `/newpack` در `@BotFather` نیست و
