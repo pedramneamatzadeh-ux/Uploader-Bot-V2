@@ -47,6 +47,7 @@ from .inputs import receive_db_name_input
 from .inputs import receive_duration_input
 from .inputs import receive_caption_text_input
 from .inputs import receive_yuna_sticker_input
+from .inputs import receive_yuna_sticker_cat_input
 from .inputs import receive_yuna_text_input
 from .inputs import receive_summary_photo_chat
 from .panel import settings_callback
@@ -62,6 +63,7 @@ __all__ = [
     "receive_duration_input",
     "receive_caption_text_input",
     "receive_yuna_sticker_input",
+    "receive_yuna_sticker_cat_input",
     "receive_yuna_text_input",
     "receive_summary_photo_chat",
     "settings_callback",

@@ -16,6 +16,7 @@ from ...constants import (
     SETTINGS_API_URL,
     SETTINGS_CAPTION_TEXT,
     SETTINGS_YUNA_STICKER,
+    SETTINGS_YUNA_STICKER_CAT,
     SETTINGS_YUNA_TEXT,
     SETTINGS_SUMMARY_PHOTO_CHAT,
     SETTINGS_CHANNEL,
@@ -254,10 +255,12 @@ def _caption_keyboard() -> InlineKeyboardMarkup:
 # ============================================================================
 def _yuna_section_text() -> str:
     from ...services.yuna_panel import PROACTIVE_DAILY_CAP, proactive_settings
+    from ...yuna_stickers import list_categories, registered_categories, total_stickers
     from ...yuna_texts import TEXT_CATEGORIES, get_overrides
 
     settings = proactive_settings()
     overrides = get_overrides()
+    sticker_total = total_stickers()
     lines = [
         "🌿 یونا — تنظیمات",
         "─" * 26,
@@ -266,8 +269,13 @@ def _yuna_section_text() -> str:
         f"⏳ فاصله هر کاربر: {settings['interval_days']} روز"
         f" • سقف روزانه: {PROACTIVE_DAILY_CAP} نفر"
         f" • امروز: {db.count_yuna_proactive_today()} پیام",
-        "🎨 استیکر یونا: "
-        + ("ثبت شده ✅ (گاه‌به‌گاه با پیام می‌رود)" if settings["sticker_file_id"] else "ثبت نشده"),
+        "🎨 استیکرها: "
+        + (
+            f"{sticker_total} استیکر در {registered_categories()} دسته ثبت شده"
+            if sticker_total
+            else "هیچ‌کدام ثبت نشده"
+        )
+        + f" (از {len(list_categories())} دسته)",
         "",
         f"✍️ متن‌ها: {len(TEXT_CATEGORIES)} دسته"
         + (
@@ -307,29 +315,115 @@ def _yuna_section_keyboard() -> InlineKeyboardMarkup:
         ],
         [ib("📨 ارسال آزمایشی به من", callback_data="st:ytest", style="primary")],
     ]
-    if settings["sticker_file_id"]:
-        rows.append(
-            [
-                ib(
-                    "♻️ عوض‌کردن استیکر یونا",
-                    callback_data="st:ystick",
-                    style="primary",
-                ),
-                ib(
-                    "🗑 حذف استیکر",
-                    callback_data="st:ysticker_del",
-                    style="danger",
-                ),
-            ]
-        )
-    else:
-        rows.append(
-            [ib("🎨 ثبت استیکر یونا", callback_data="st:ystick", style="primary")]
-        )
+    rows.append(
+        [ib("🎨 استیکرهای موقعیت‌محور یونا", callback_data="st:ystk", style="primary")]
+    )
     rows.append(
         [ib("✍️ دسته‌های متن‌ها", callback_data="st:ytcats", style="success")]
     )
     rows.append([ib("🔙 بازگشت", callback_data="st:panel")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _yuna_stickers_text() -> str:
+    from ...yuna_stickers import list_categories, total_stickers
+
+    categories = list_categories()
+    lines = [
+        "🎨 استیکرهای یونا — دسته‌های موقعیت‌محور",
+        "─" * 26,
+        "روی هر دسته بزن تا استیکرهایش را ببینی، اضافه یا حذف کنی.",
+        "ربات هر استیکر را سر جای خودش می‌فرستد (خوشامد ← سلام، پیام شب ← خواب‌آلود…).",
+        f"مجموع: {total_stickers()} استیکر در {len(categories)} دسته",
+        "",
+    ]
+    for idx, cat in enumerate(categories, 1):
+        count = len(cat["file_ids"])
+        mark = " ✅" if count else ""
+        custom = " • دسته‌ی تو" if cat["custom"] else ""
+        lines.append(f"{idx}. {cat['label']}{custom}: {count} استیکر{mark}")
+    return "\n".join(lines)
+
+
+def _yuna_stickers_keyboard() -> InlineKeyboardMarkup:
+    from ...yuna_stickers import list_categories
+
+    rows = []
+    for cat in list_categories():
+        count = len(cat["file_ids"])
+        rows.append(
+            [
+                ib(
+                    f"{cat['label']}: {count} استیکر" + (" ✅" if count else ""),
+                    callback_data=f"st:ystkcat:{cat['key']}",
+                    style="success" if count else "primary",
+                )
+            ]
+        )
+    rows.append(
+        [ib("➕ دسته‌ی تازه", callback_data="st:ystk_newcat", style="success")]
+    )
+    rows.append([ib("🔙 بازگشت به یونا", callback_data="st:yuna")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _yuna_sticker_category_text(key: str) -> str:
+    from ...yuna_stickers import category_label, get_file_ids, is_custom_category
+
+    file_ids = get_file_ids(key)
+    lines = [
+        f"🎨 دسته‌ی «{category_label(key)}»",
+        "─" * 26,
+        f"استیکرهای ثبت‌شده: {len(file_ids)}"
+        + ("\n(فعلاً هیچ استیکری در این دسته نیست)" if not file_ids else ""),
+    ]
+    for idx, fid in enumerate(file_ids, 1):
+        short = fid if len(fid) <= 18 else fid[:18] + "…"
+        lines.append(f"{idx}. {short}")
+    if is_custom_category(key):
+        lines.append("")
+        lines.append("این دسته را خودت ساختی؛ حذفش می‌کند و همه‌ی استیکرهایش می‌روند.")
+    return "\n".join(lines)
+
+
+def _yuna_sticker_category_keyboard(key: str) -> InlineKeyboardMarkup:
+    from ...yuna_stickers import get_file_ids, is_custom_category
+
+    file_ids = get_file_ids(key)
+    rows = [
+        [ib("➕ افزودن استیکر", callback_data=f"st:ystk_add:{key}", style="primary")]
+    ]
+    for idx in range(len(file_ids)):
+        rows.append(
+            [
+                ib(
+                    f"🗑 حذف استیکر {idx + 1}",
+                    callback_data=f"st:ystk_del:{key}:{idx}",
+                    style="danger",
+                )
+            ]
+        )
+    if file_ids:
+        rows.append(
+            [
+                ib(
+                    "🧹 پاک‌کردن همه‌ی این دسته",
+                    callback_data=f"st:ystk_clear:{key}",
+                    style="danger",
+                )
+            ]
+        )
+    if is_custom_category(key):
+        rows.append(
+            [
+                ib(
+                    "🗑 حذف این دسته",
+                    callback_data=f"st:ystk_catdel:{key}",
+                    style="danger",
+                )
+            ]
+        )
+    rows.append([ib("🔙 استیکرها", callback_data="st:ystk")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -1127,23 +1221,164 @@ async def _dispatch_settings(context, query) -> int:
         )
 
     if action == "ystick":
+        # سازگاری با دکمه‌های قدیمی: ثبت در دسته‌ی پیش‌فرض hello
+        from ...yuna_stickers import DEFAULT_CATEGORY, category_label
+
+        context.user_data["st_yuna_sticker_cat"] = DEFAULT_CATEGORY
         await _show_prompt(
             context,
             query,
-            "🎨 استیکر یونا را بفرست (فوروارد کن) یا آیدی فایلش (file_id) را بنویس.\n\n"
-            "این استیکر گاه‌به‌گاه همراه پیام گاه‌به‌گاه فرستاده می‌شود، نه در هر پیام.\n"
+            f"🎨 استیکر یونا برای دسته‌ی «{category_label(DEFAULT_CATEGORY)}» را بفرست "
+            "(فوروارد کن) یا آیدی فایلش (file_id) را بنویس.\n\n"
             "برای انصراف «لغو» را بفرست.",
         )
         return SETTINGS_YUNA_STICKER
 
     if action == "ysticker_del":
-        db.set_setting("yuna_sticker_file_id", "")
+        # سازگاری با دکمه‌ی قدیمی: پاک‌کردن دسته‌ی پیش‌فرض hello
+        from ...yuna_stickers import DEFAULT_CATEGORY, clear_category
+
+        clear_category(DEFAULT_CATEGORY)
         try:
-            await query.answer("🗑 استیکر یونا حذف شد.")
+            await query.answer("🗑 استیکرهای دسته‌ی سلام حذف شد.")
         except TelegramError:
             pass
         return await _show_section(
             context, query, _yuna_section_text(), _yuna_section_keyboard()
+        )
+
+    if action == "ystk":
+        return await _show_section(
+            context, query, _yuna_stickers_text(), _yuna_stickers_keyboard()
+        )
+
+    if action.startswith("ystkcat:"):
+        from ...yuna_stickers import is_known_category
+
+        key = action.split(":", 1)[1]
+        if not is_known_category(key):
+            await query.answer(Msg.INVALID_COMMAND, show_alert=True)
+            return SETTINGS_PANEL
+        return await _show_section(
+            context,
+            query,
+            _yuna_sticker_category_text(key),
+            _yuna_sticker_category_keyboard(key),
+        )
+
+    if action.startswith("ystk_add:"):
+        from ...yuna_stickers import category_label, is_known_category
+
+        key = action.split(":", 1)[1]
+        if not is_known_category(key):
+            await query.answer(Msg.INVALID_COMMAND, show_alert=True)
+            return SETTINGS_PANEL
+        context.user_data["st_yuna_sticker_cat"] = key
+        await _show_prompt(
+            context,
+            query,
+            f"🎨 استیکر یونا برای دسته‌ی «{category_label(key)}» را بفرست "
+            "(فوروارد کن) یا آیدی فایلش (file_id) را بنویس.\n"
+            "برای انصراف «لغو» را بفرست.",
+        )
+        return SETTINGS_YUNA_STICKER
+
+    if action.startswith("ystk_del:"):
+        from ...yuna_stickers import remove_sticker
+
+        parts = action.split(":")
+        key = parts[1] if len(parts) > 1 else ""
+        try:
+            idx = int(parts[2]) if len(parts) > 2 else -1
+        except ValueError:
+            idx = -1
+        toast = (
+            "🗑 استیکر حذف شد."
+            if remove_sticker(key, idx)
+            else "❌ این استیکر پیدا نشد."
+        )
+        try:
+            await query.answer(toast)
+        except TelegramError:
+            pass
+        return await _show_section(
+            context,
+            query,
+            _yuna_sticker_category_text(key),
+            _yuna_sticker_category_keyboard(key),
+        )
+
+    if action.startswith("ystk_clear:"):
+        from ...yuna_stickers import clear_category, is_known_category
+
+        key = action.split(":", 1)[1]
+        toast = (
+            "🧹 استیکرهای این دسته پاک شد."
+            if is_known_category(key) and clear_category(key)
+            else "❌ این دسته پیدا نشد."
+        )
+        try:
+            await query.answer(toast)
+        except TelegramError:
+            pass
+        return await _show_section(
+            context,
+            query,
+            _yuna_sticker_category_text(key),
+            _yuna_sticker_category_keyboard(key),
+        )
+
+    if action == "ystk_newcat":
+        await _show_prompt(
+            context,
+            query,
+            "🏷 اسم دسته‌ی تازه‌ی استیکر را بنویس (مثلاً «😴 خواب‌آلود»).\n"
+            "بعد از ساخت، از صفحه‌ی دسته استیکرهایش را ثبت کن.\n"
+            "برای انصراف «لغو» را بفرست.",
+        )
+        return SETTINGS_YUNA_STICKER_CAT
+
+    if action.startswith("ystk_catdel:"):
+        from ...yuna_stickers import category_label, is_custom_category
+
+        key = action.split(":", 1)[1]
+        if not is_custom_category(key):
+            await query.answer(Msg.INVALID_COMMAND, show_alert=True)
+            return SETTINGS_PANEL
+        confirm_keyboard = InlineKeyboardMarkup(
+            [
+                [
+                    ib(
+                        "آره، حذفش کن",
+                        callback_data=f"st:ystk_catdel_yes:{key}",
+                        style="danger",
+                    )
+                ],
+                [ib("🔙 برگردیم", callback_data=f"st:ystkcat:{key}")],
+            ]
+        )
+        return await _show_section(
+            context,
+            query,
+            f"🗑 دسته‌ی «{category_label(key)}» با همه‌ی استیکرهایش حذف شود؟",
+            confirm_keyboard,
+        )
+
+    if action.startswith("ystk_catdel_yes:"):
+        from ...yuna_stickers import delete_custom_category
+
+        key = action.split(":", 1)[1]
+        toast = (
+            "🗑 دسته حذف شد."
+            if delete_custom_category(key)
+            else "❌ این دسته پیدا نشد."
+        )
+        try:
+            await query.answer(toast)
+        except TelegramError:
+            pass
+        return await _show_section(
+            context, query, _yuna_stickers_text(), _yuna_stickers_keyboard()
         )
 
     if action == "ytcats":

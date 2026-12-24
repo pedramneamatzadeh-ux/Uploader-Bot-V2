@@ -603,12 +603,28 @@ async def _show(
     return True
 
 
-async def open_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """خانه‌ی پنل یونا را نشان می‌دهد (ویرایش اگر باز است، وگرنه عکس تازه)."""
+async def open_panel(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    welcome_sticker: bool = False,
+) -> None:
+    """خانه‌ی پنل یونا را نشان می‌دهد (ویرایش اگر باز است، وگرنه عکس تازه).
+
+    welcome_sticker فقط در بازشدن تازه (تریگر اسم/لینک مستقیم/دکمه‌ی
+    پیام گاه‌به‌گاه) درست است: استیکر سلام گاه‌به‌گاه (۲۰٪) قبل از پنل
+    می‌رود، نه در هر بار چرخ‌زدن داخل پنل.
+    """
     user = update.effective_user
     if not user:
         return
     track_user(update)
+    if welcome_sticker:
+        chat_id = (
+            update.effective_chat.id if update.effective_chat else user.id
+        )
+        await maybe_send_yuna_sticker(
+            context.bot, chat_id, "hello", probability=0.2
+        )
     text = home_text(user.id, context)
     try:
         proactive = db.get_yuna_proactive(user.id)
@@ -663,7 +679,7 @@ async def open_fresh_panel(
         pass
     if old_ref:
         await _close_panel_message(context, old_ref, old_is_photo)
-    await open_panel(update, context)
+    await open_panel(update, context, welcome_sticker=True)
 
 
 async def yuna_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -910,7 +926,9 @@ def proactive_settings() -> Dict[str, Any]:
     if interval not in PROACTIVE_INTERVAL_CHOICES:
         interval = 10
     try:
-        sticker_id = str(db.get_setting("yuna_sticker_file_id", "") or "").strip()
+        from ..yuna_stickers import legacy_sticker_id
+
+        sticker_id = legacy_sticker_id()
     except Exception:  # noqa: BLE001
         sticker_id = ""
     return {
@@ -924,6 +942,51 @@ def _open_panel_markup() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [[ib("🌿 باز کردن پنل یونا", callback_data="yuna:open", style="primary")]]
     )
+
+
+async def maybe_send_yuna_sticker(
+    bot,
+    chat_id: int,
+    category: Optional[str] = None,
+    probability: float = 0.2,
+) -> bool:
+    """ارسال گاه‌به‌گاه استیکرِ یک دسته‌ی موقعیت‌محور (ب۵+).
+
+    استیکر از رجیستری دسته‌ها (`bot/yuna_stickers.py`) برداشته می‌شود:
+    دسته‌ی خواسته‌شده ← hello ← هر استیکر ثبت‌شده. خطای ارسال هرگز
+    پیام اصلی را خراب نمی‌کند. احتمال پیش‌فرض ۲۰٪ است (تصمیم مالک:
+    استیکر فقط گاه‌به‌گاه، نه در هر پیام)؛ جاهای یک‌باره مثل معرفی
+    اولین دانلود با probability=1.0 صدا زده می‌شوند.
+    """
+    try:
+        from ..yuna_stickers import pick_sticker_id
+
+        sticker_id = pick_sticker_id(category)
+    except Exception:  # noqa: BLE001 — استیکر نباید چیزی را بشکند
+        logger.debug("انتخاب استیکر یونا ناموفق بود", exc_info=True)
+        return False
+    if not sticker_id:
+        return False
+    if probability < 1.0 and random.random() >= probability:
+        return False
+    try:
+        await bot.send_sticker(chat_id, sticker_id)
+        return True
+    except TelegramError:
+        logger.debug("ارسال استیکر یونا (%s) به %s ناموفق بود", category, chat_id)
+        return False
+
+
+def _proactive_sticker_category() -> Optional[str]:
+    """دسته‌ی مناسبِ پیام گاه‌به‌گاه بر اساس ساعت تهران: شب ← خواب‌آلود."""
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        hour = datetime.now(ZoneInfo("Asia/Tehran")).hour
+    except Exception:  # noqa: BLE001
+        return None
+    return "sleepy" if hour >= 23 or hour < 5 else None
 
 
 async def send_yuna_tip(
@@ -940,12 +1003,10 @@ async def send_yuna_tip(
     کنار برود. record=False برای «ارسال آزمایشی» پنل تنظیمات است.
     """
     text = pick_text("tips", context) or "🌿 راستی، اگه اسمم رو بنویسی پنل مخصوصت باز می‌شه!"
-    sticker_id = proactive_settings().get("sticker_file_id") or ""
-    if sticker_id and random.random() < 0.2:
-        try:
-            await bot.send_sticker(user_id, sticker_id)
-        except TelegramError:
-            logger.debug("ارسال استیکر یونا به %s ناموفق بود (متن باز هم می‌رود)", user_id)
+    # دسته‌ی موقعیت‌محور: شب‌ها خواب‌آلود، بقیه‌ی وقت‌ها تصادفی از همه‌ی دسته‌ها
+    await maybe_send_yuna_sticker(
+        bot, user_id, _proactive_sticker_category(), probability=0.2
+    )
     try:
         await bot.send_message(user_id, text, reply_markup=_open_panel_markup())
     except Forbidden:
@@ -1012,6 +1073,8 @@ async def maybe_send_yuna_intro(
     text = pick_text("intro_first_download", context) or (
         "🌿 من یونام! اگه توی ربات اسمم رو بنویسی، پنل مخصوصت باز می‌شه."
     )
+    # خوشامد اولین دانلود: استیکر سلام (یک‌باره برای هر کاربر، اگر ثبت شده باشد)
+    await maybe_send_yuna_sticker(context.bot, user_id, "hello", probability=1.0)
     try:
         await context.bot.send_message(
             user_id, text, reply_markup=_open_panel_markup()
@@ -1292,7 +1355,9 @@ async def handle_yuna_callback(
     # --- خانه ---
     if data in ("yuna:home", "yuna:open"):
         await query.answer()
-        await open_panel(update, context)
+        await open_panel(
+            update, context, welcome_sticker=(data == "yuna:open")
+        )
         return
 
     # --- سؤال بعدی در همان تیکت (دکمه‌ی اعلان پاسخ ادمین، اصلاحیه‌ی ب۴) ---
@@ -1391,6 +1456,10 @@ async def handle_yuna_callback(
         await query.answer(
             "⭐ به علاقه‌مندی‌ها اضافه شد" if result == "added" else "⭐ برداشته شد"
         )
+        if result == "added" and update.effective_chat is not None:
+            await maybe_send_yuna_sticker(
+                context.bot, update.effective_chat.id, "favorite", probability=0.2
+            )
         await _render_history(update, context, user_id, int(state.get("hist_page") or 0))
         return
 
@@ -1428,6 +1497,10 @@ async def handle_yuna_callback(
     # --- بدونید خوبه: راهنمای انتخاب کیفیت و انکود ---
     if data == "yuna:tips":
         await query.answer()
+        if update.effective_chat is not None:
+            await maybe_send_yuna_sticker(
+                context.bot, update.effective_chat.id, "thinking", probability=0.2
+            )
         await _show(update, context, tips_text(context), back_keyboard())
         return
 
@@ -1452,6 +1525,10 @@ async def handle_yuna_callback(
         _set_state(context, state)
         # درخواست مالک: زدن «یه انیمه انتخاب کن» درجا انیمه را نمی‌فرستد؛
         # فقط پیشنهاد را نشان می‌دهد و ارسال با دکمه‌ی «بفرستش» است.
+        if update.effective_chat is not None:
+            await maybe_send_yuna_sticker(
+                context.bot, update.effective_chat.id, "surprised", probability=0.2
+            )
         await _show(
             update,
             context,
