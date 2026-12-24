@@ -682,6 +682,15 @@ async def send_episode_files(
         except Exception as err:      # noqa: BLE001 — آمار نباید تحویل را بشکند
             logger.warning("ثبت دانلود ناموفق بود: %s", err)
 
+    # فاز ب۵: معرفی یک‌باره‌ی پنل یونا بعد از اولین دانلود (تصمیم مالک)
+    if delivered_sessions:
+        try:
+            from .yuna_panel import maybe_send_yuna_intro
+
+            await maybe_send_yuna_intro(context, user.id)
+        except Exception:  # noqa: BLE001 — معرفی نباید تحویل را بشکند
+            logger.warning("معرفی پنل یونا ناموفق بود", exc_info=True)
+
     # R28: پیام پایانی + دکمهٔ گزارش، **دقیقاً** مثل لینک‌های عادی
     for item in delivered:
         upload_data = item["upload"]

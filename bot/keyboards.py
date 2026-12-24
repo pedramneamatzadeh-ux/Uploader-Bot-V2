@@ -261,6 +261,12 @@ def settings_panel_keyboard() -> InlineKeyboardMarkup:
                     callback_data="st:api",
                     style="success",
                 ),
+                # ب۵: متن‌های یونا + پیام گاه‌به‌گاه (تنظیمات مالک)
+                ib(
+                    "✍️ متن‌های یونا",
+                    callback_data="st:yuna",
+                    style="success",
+                ),
             ],
             [
                 ib(

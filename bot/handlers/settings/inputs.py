@@ -13,6 +13,8 @@ from ...constants import (
     SETTINGS_ADMIN,
     SETTINGS_API_URL,
     SETTINGS_CAPTION_TEXT,
+    SETTINGS_YUNA_STICKER,
+    SETTINGS_YUNA_TEXT,
     SETTINGS_CHANNEL,
     SETTINGS_DB_CHAT,
     SETTINGS_DB_NAME,
@@ -474,5 +476,113 @@ async def receive_db_chat_input(
         context.user_data.get("st_msg"),
         text,
         settings_databases_keyboard(db.get_custom_databases()),
+    )
+    return SETTINGS_PANEL
+
+
+# ============================================================================
+# ب۵: گیرنده‌های بخش «🌿 یونا» — متن تازه‌ی یونا و استیکر یونا
+# ============================================================================
+@owner_only
+async def receive_yuna_text_input(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> int:
+    """ب۵: دریافت متن تازه برای یک دسته از «✍️ متن‌های یونا»."""
+    cancel_state = await _handle_text_cancel(update, context)
+    if cancel_state is not None:
+        return cancel_state
+
+    from ...yuna_texts import (
+        TEXT_CATEGORIES,
+        category_label,
+        get_pool,
+        save_category_texts,
+    )
+    from .panel import _yuna_category_keyboard, _yuna_category_text
+
+    key = str(context.user_data.get("st_yuna_cat") or "")
+    if key not in {cat_key for cat_key, _ in TEXT_CATEGORIES}:
+        await _edit_by_id(
+            context,
+            context.user_data.get("st_chat"),
+            context.user_data.get("st_msg"),
+            _panel_text(),
+            settings_panel_keyboard(),
+        )
+        return SETTINGS_PANEL
+
+    prompt = (
+        f"✍️ متن تازه برای دسته‌ی «{category_label(key)}» را بفرست.\n\n"
+        "برای انصراف «لغو» را بفرست."
+    )
+    text = (update.message.text or "").strip()
+    if not text:
+        await _retry_input(update, context, "❌ متن نمی‌تواند خالی باشد — دوباره بفرست.", prompt)
+        return SETTINGS_YUNA_TEXT
+    if len(text) > 500:
+        await _retry_input(update, context, "❌ متن حداکثر ۵۰۰ نویسه است — کوتاه‌تر بفرست.", prompt)
+        return SETTINGS_YUNA_TEXT
+
+    pool = get_pool(key)
+    if text in pool:
+        await _edit_by_id(
+            context,
+            context.user_data.get("st_chat"),
+            context.user_data.get("st_msg"),
+            "⚠️ همین متن قبلاً در این دسته هست.\n\n" + _yuna_category_text(key),
+            _yuna_category_keyboard(key),
+        )
+        return SETTINGS_PANEL
+
+    pool.append(text)
+    save_category_texts(key, pool)
+    context.user_data.pop("st_yuna_cat", None)
+    await _edit_by_id(
+        context,
+        context.user_data.get("st_chat"),
+        context.user_data.get("st_msg"),
+        "✅ متن تازه اضافه شد.\n\n" + _yuna_category_text(key),
+        _yuna_category_keyboard(key),
+    )
+    return SETTINGS_PANEL
+
+
+@owner_only
+async def receive_yuna_sticker_input(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> int:
+    """ب۵: دریافت استیکر یونا — فوروارد استیکر یا متن file_id."""
+    cancel_state = await _handle_text_cancel(update, context)
+    if cancel_state is not None:
+        return cancel_state
+
+    from .panel import _yuna_section_keyboard, _yuna_section_text
+
+    message = update.message
+    sticker = getattr(message, "sticker", None) if message else None
+    file_id = str(getattr(sticker, "file_id", "") or "").strip()
+    if not file_id:
+        text = ((message.text if message else "") or "").strip()
+        if text and len(text) <= 300 and not any(ch.isspace() for ch in text):
+            file_id = text
+    if not file_id:
+        await _retry_input(
+            update,
+            context,
+            "❌ استیکر یا آیدی فایل معتبر نفرستادی — یک استیکر را فوروارد کن یا file_id را بنویس.",
+            "🎨 استیکر یونا را بفرست (فوروارد کن) یا آیدی فایلش (file_id) را بنویس.\nبرای انصراف «لغو» را بفرست.",
+        )
+        return SETTINGS_YUNA_STICKER
+
+    db.set_setting("yuna_sticker_file_id", file_id)
+    await _edit_by_id(
+        context,
+        context.user_data.get("st_chat"),
+        context.user_data.get("st_msg"),
+        "✅ استیکر یونا ثبت شد؛ گاه‌به‌گاه همراه پیام گاه‌به‌گاه می‌رود.\n\n"
+        + _yuna_section_text(),
+        _yuna_section_keyboard(),
     )
     return SETTINGS_PANEL
