@@ -427,9 +427,28 @@ def _yuna_sticker_category_keyboard(key: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def _yuna_categories_text() -> str:
+_YUNA_TEXT_CATS_PAGE_SIZE = 10  # صفحه‌بندی فهرست دسته‌های متن‌ها: هر صفحه ۱۰ دسته
+
+
+def _yuna_categories_page_count() -> int:
+    from ...yuna_texts import TEXT_CATEGORIES
+
+    return max(1, -(-len(TEXT_CATEGORIES) // _YUNA_TEXT_CATS_PAGE_SIZE))
+
+
+def _clamp_yuna_categories_page(page) -> int:
+    try:
+        page = int(page)
+    except (TypeError, ValueError):
+        page = 0
+    return min(max(page, 0), _yuna_categories_page_count() - 1)
+
+
+def _yuna_categories_text(page: int = 0) -> str:
     from ...yuna_texts import TEXT_CATEGORIES, get_overrides, get_pool
 
+    page = _clamp_yuna_categories_page(page)
+    total_pages = _yuna_categories_page_count()
     overrides = get_overrides()
     lines = [
         "✍️ متن‌های یونا — دسته‌ها",
@@ -440,20 +459,28 @@ def _yuna_categories_text() -> str:
             if overrides
             else " (فعلاً همه پیش‌فرض کد است)"
         ),
+        f"📄 صفحه {page + 1} از {total_pages} • هر صفحه {_YUNA_TEXT_CATS_PAGE_SIZE} دسته",
         "",
     ]
-    for idx, (key, label) in enumerate(TEXT_CATEGORIES, 1):
+    start = page * _YUNA_TEXT_CATS_PAGE_SIZE
+    visible = TEXT_CATEGORIES[start : start + _YUNA_TEXT_CATS_PAGE_SIZE]
+    for offset, (key, label) in enumerate(visible):
+        idx = start + offset + 1
         mark = " ✏️" if key in overrides else ""
         lines.append(f"{idx}. {label}{mark}: {len(get_pool(key))} متن")
     return "\n".join(lines)
 
 
-def _yuna_categories_keyboard() -> InlineKeyboardMarkup:
+def _yuna_categories_keyboard(page: int = 0) -> InlineKeyboardMarkup:
     from ...yuna_texts import TEXT_CATEGORIES, get_overrides, get_pool
 
+    page = _clamp_yuna_categories_page(page)
+    total_pages = _yuna_categories_page_count()
     overrides = get_overrides()
+    start = page * _YUNA_TEXT_CATS_PAGE_SIZE
+    visible = TEXT_CATEGORIES[start : start + _YUNA_TEXT_CATS_PAGE_SIZE]
     rows = []
-    for key, label in TEXT_CATEGORIES:
+    for key, label in visible:
         mark = " ✏️" if key in overrides else ""
         rows.append(
             ib(
@@ -463,6 +490,32 @@ def _yuna_categories_keyboard() -> InlineKeyboardMarkup:
             )
         )
     keyboard = [rows[i : i + 2] for i in range(0, len(rows), 2)]
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(
+                ib(
+                    "⬅️ قبلی",
+                    callback_data=f"st:ytcatsp:{page - 1}",
+                    style="primary",
+                )
+            )
+        nav.append(
+            ib(
+                f"📄 {page + 1}/{total_pages}",
+                callback_data=f"st:ytcatsp:{page}",
+                style="primary",
+            )
+        )
+        if page < total_pages - 1:
+            nav.append(
+                ib(
+                    "بعدی ➡️",
+                    callback_data=f"st:ytcatsp:{page + 1}",
+                    style="primary",
+                )
+            )
+        keyboard.append(nav)
     keyboard.append([ib("🔙 بازگشت", callback_data="st:yuna")])
     return InlineKeyboardMarkup(keyboard)
 
@@ -1382,8 +1435,25 @@ async def _dispatch_settings(context, query) -> int:
         )
 
     if action == "ytcats":
+        page = _clamp_yuna_categories_page(
+            context.user_data.get("st_yuna_cats_page", 0)
+        )
+        context.user_data["st_yuna_cats_page"] = page
         return await _show_section(
-            context, query, _yuna_categories_text(), _yuna_categories_keyboard()
+            context,
+            query,
+            _yuna_categories_text(page),
+            _yuna_categories_keyboard(page),
+        )
+
+    if action.startswith("ytcatsp:"):
+        page = _clamp_yuna_categories_page(action.split(":", 1)[1])
+        context.user_data["st_yuna_cats_page"] = page
+        return await _show_section(
+            context,
+            query,
+            _yuna_categories_text(page),
+            _yuna_categories_keyboard(page),
         )
 
     if action.startswith("ytcat:"):
@@ -1440,8 +1510,14 @@ async def _dispatch_settings(context, query) -> int:
         except TelegramError:
             pass
         if not pool:
+            page = _clamp_yuna_categories_page(
+                context.user_data.get("st_yuna_cats_page", 0)
+            )
             return await _show_section(
-                context, query, _yuna_categories_text(), _yuna_categories_keyboard()
+                context,
+                query,
+                _yuna_categories_text(page),
+                _yuna_categories_keyboard(page),
             )
         return await _show_section(
             context, query, _yuna_category_text(key), _yuna_category_keyboard(key)
