@@ -184,9 +184,10 @@ def home_keyboard(proactive_enabled: bool) -> InlineKeyboardMarkup:
 
     لینک مستقیم پنل دکمه‌ی کاربر نیست؛ در پنل ادمین است تا مالک کپی‌اش کند.
 
-    رنگ‌ها (قاعده‌ی مالک): همه‌ی گزینه‌ها آبی‌اند؛ فقط دکمه‌ی
-    «🌿 پنل یونا» (بدون استایل صریح) و دکمه‌های بستن/لغو/حذف (قرمز)
-    استثنا هستند.
+    رنگ‌ها (قاعده‌ی مالک): گزینه‌ها آبی‌اند؛ استثناها: دکمه‌ی
+    «🌿 پنل یونا» (بدون استایل صریح)، دکمه‌های بستن/لغو/حذف (قرمز)،
+    و در همین خانه‌ی پنل فقط دو دکمه‌ی «🛟 پشتیبانی» و «🔔 پیام یونا»
+    سبزند (اصلاحیه‌ی مالک: توضیح اول ناقص بود؛ جای دیگر تغییری نیست).
     """
     pro_label = (
         "🔔 پیام یونا: روشن" if proactive_enabled else "🔕 پیام یونا: خاموش"
@@ -203,8 +204,8 @@ def home_keyboard(proactive_enabled: bool) -> InlineKeyboardMarkup:
             ],
             [ib("💡 بدونید خوبه", callback_data="yuna:tips", style="primary")],
             [
-                ib("🛟 پشتیبانی", callback_data="yuna:sup", style="primary"),  # آبی (قاعده‌ی گزینه‌ها)
-                ib(pro_label, callback_data="yuna:pro", style="primary"),
+                ib("🛟 پشتیبانی", callback_data="yuna:sup", style="success"),  # سبز (فقط این دو دکمه‌ی خانه)
+                ib(pro_label, callback_data="yuna:pro", style="success"),  # سبز
             ],
             [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
         ]
