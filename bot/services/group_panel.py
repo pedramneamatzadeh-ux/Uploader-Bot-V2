@@ -8,6 +8,7 @@
 import asyncio
 import hashlib
 import logging
+import os
 from typing import Any, Dict, List, Optional
 
 from telegram import InlineKeyboardMarkup, Update
@@ -43,6 +44,26 @@ logger = logging.getLogger(__name__)
 EPISODES_PER_PAGE = 20  # R51: بیست بازهٔ قسمت در هر صفحه
 
 PANEL_KEY = "group_panel"   # وضعیت پنل در user_data
+
+_PROJECT_ROOT = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+)
+# عکس افقی جداگانهٔ پنل لینک فصل (درخواست مالک) — فقط همین پنل.
+SEASON_PANEL_PHOTO_PATH = os.path.join(
+    _PROJECT_ROOT,
+    "assets",
+    "images",
+    "yuna",
+    "yuna_shiro_season_panel_banner.jpg",
+)
+
+
+def _fit_caption(text: str, limit: int = 1000) -> str:
+    """برش امن برای سقف کپشن عکس تلگرام (۱۰۲۴ کاراکتر)."""
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
 
 
 # ---------------------------------------------------------------------------
@@ -88,6 +109,19 @@ def _season_line(group: Dict[str, Any]) -> str:
     if part:
         text = f"{text} - پارت {part}" if season else f"- پارت {part}"
     return text
+
+
+def _bluray_line(group: Dict[str, Any]) -> Optional[str]:
+    """خط «🖨 بلوری: دارد ✅» اگر این فصل/پارت بلوری باشد (درخواست مالک)."""
+    try:
+        on = db.get_group_bluray(
+            group.get("anime_name") or "",
+            group.get("season_num") or "",
+            group.get("part_num") or "",
+        )
+    except Exception:  # noqa: BLE001 — پنل نباید به‌خاطر بلوری بشکند
+        return None
+    return "🖨 بلوری: دارد ✅" if on else None
 
 
 def _episode_label(episode: str) -> str:
@@ -239,6 +273,9 @@ def render_qualities(
         # R52: تعداد‌ها متفاوت‌اند ⇒ تفکیک کنار هر کیفیت (نمایش بریس)
         for quality, count in counts.items():
             lines.append(f"  • {format_quality(quality)}: {count} قسمت")
+    _bluray = _bluray_line(group)
+    if _bluray:
+        lines.append(_bluray)
     lines += [
         "",
         pick_text("group_qualities_hint", context)
@@ -313,6 +350,9 @@ def render_episodes(
         pick_text("group_episodes_hint", context)
         or "برای دریافت فایل‌ها یک قسمت را انتخاب کن:",
     ]
+    _bluray = _bluray_line(group)
+    if _bluray:
+        lines.insert(5, _bluray)
 
     return "\n".join(lines), episodes_keyboard(group, quality, episodes, page)
 
@@ -327,11 +367,18 @@ async def _show(
     markup,
     edit: bool = False,
 ) -> None:
+    # پنل لینک فصل پیامِ عکس‌دارِ افقی است: ویرایش صفحه‌ها کپشن همان
+    # عکس عوض می‌شود؛ اگر عکس نبود (فالبک قدیمی) ویرایش متن می‌ماند.
     query = update.callback_query
     if edit and query:
         try:
-            await query.edit_message_text(text, reply_markup=markup)
             state = _panel_state(context)
+            if state.get("is_photo"):
+                await query.edit_message_caption(
+                    caption=_fit_caption(text), reply_markup=markup
+                )
+            else:
+                await query.edit_message_text(text, reply_markup=markup)
             if query.message is not None:
                 state["msg"] = (query.message.chat_id, query.message.message_id)
                 try:
@@ -346,10 +393,24 @@ async def _show(
 
     message = update.effective_message
     if message:
-        sent = await message.reply_text(text, reply_markup=markup)
+        sent = None
+        if os.path.isfile(SEASON_PANEL_PHOTO_PATH):
+            try:
+                with open(SEASON_PANEL_PHOTO_PATH, "rb") as photo_file:
+                    sent = await message.reply_photo(
+                        photo=photo_file,
+                        caption=_fit_caption(text),
+                        reply_markup=markup,
+                    )
+            except TelegramError as err:
+                logger.info("ارسال عکس پنل لینک فصل ناموفق بود: %s", err)
+                sent = None
+        if sent is None:
+            sent = await message.reply_text(text, reply_markup=markup)
         if sent is not None:
             state = _panel_state(context)
             state["msg"] = (message.chat_id, sent.message_id)
+            state["is_photo"] = bool(getattr(sent, "photo", None))
             try:
                 context.user_data[PANEL_KEY] = state
             except (AttributeError, TypeError):
@@ -449,11 +510,28 @@ async def deliver_group_panel(
         "quality": None,
         "page": 0,
         "msg": None,
+        "is_photo": False,
     }
-    panel_msg = await message.reply_text(text, reply_markup=markup)
+    # عکس افقی اختصاصی پنل لینک فصل روی همین پیام است (کپشن = متن پنل)؛
+    # نبود فایل/خطای ارسال ⇒ فالبک متن مثل قبل.
+    panel_msg = None
+    if os.path.isfile(SEASON_PANEL_PHOTO_PATH):
+        try:
+            with open(SEASON_PANEL_PHOTO_PATH, "rb") as photo_file:
+                panel_msg = await message.reply_photo(
+                    photo=photo_file,
+                    caption=_fit_caption(text),
+                    reply_markup=markup,
+                )
+        except TelegramError as err:
+            logger.info("ارسال عکس پنل لینک فصل ناموفق بود: %s", err)
+            panel_msg = None
+    if panel_msg is None:
+        panel_msg = await message.reply_text(text, reply_markup=markup)
     if panel_msg is not None:
         state = context.user_data.get(PANEL_KEY) or {}
         state["msg"] = (message.chat_id, panel_msg.message_id)
+        state["is_photo"] = bool(getattr(panel_msg, "photo", None))
         context.user_data[PANEL_KEY] = state
         # R42: تایمر «panel» برای همین پیام — دقیقاً مثل قبل (R29)
         _schedule_panel_delete(

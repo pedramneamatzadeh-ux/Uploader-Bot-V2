@@ -198,25 +198,8 @@ async def show_link_detail(
     else:
         psplit_row = []
 
-    # فاز ۵: تاگل «خانوادگی» گروه (بخش خانوادگی پنل یونا) — همیشه در جزئیات
-    try:
-        _family_on = db.group_is_family_for(
-            physical_name,
-            link.get("season_num"),
-            link.get("part_num"),
-            link.get("anime_type") or "",
-        )
-    except Exception:  # noqa: BLE001 — پرچم نباید جزئیات را بشکند
-        _family_on = False
-    family_row = [[
-        ib(
-            "👨‍👩‍👧 خانوادگی است ✅ — بردار"
-            if _family_on
-            else "👨‍👩‍👧 خانوادگی نیست — علامت بزن",
-            callback_data=f"mg_family:{session_id}",
-            style="primary",
-        )
-    ]]
+    # تاگل «خانوادگی» گروه از این‌جا به صفحهٔ «⚙️ تنظیمات بیشتر» در
+    # صفحهٔ قسمت‌های فصل منتقل شد (تنظیم گروهی است، نه لینک‌محور).
 
     if is_cinema:
         keyboard = [
@@ -317,7 +300,7 @@ async def show_link_detail(
             ],
         ]
 
-    _extra_rows = [row for row in (split_row, psplit_row, family_row) if row]
+    _extra_rows = [row for row in (split_row, psplit_row) if row]
     if _extra_rows:
         # درج بعد از ردیف «ویرایش کیفیت/محدوده» (جای ثابت در هر دو چیدمان)
         for _i, _row in enumerate(keyboard):

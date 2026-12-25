@@ -88,9 +88,12 @@ SUPPORT_FAQ = (
 _PROJECT_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-_AVATAR_PATH = os.path.join(
-    _PROJECT_ROOT, "assets", "images", "yuna", "yuna_shiro_avatar_pop_anime.jpg"
+# عکس پنل یونا افقی و اختصاصیِ همین پنل است (نه عکس پروفایل مربعی
+# ربات و نه بنر کانال) — درخواست مالک.
+_PANEL_PHOTO_PATH = os.path.join(
+    _PROJECT_ROOT, "assets", "images", "yuna", "yuna_panel_wide_banner.jpg"
 )
+_AVATAR_PATH = _PANEL_PHOTO_PATH
 
 _TRIGGER_WORDS = {"یونا", "yuna"}
 _TRIGGER_STRIP_CHARS = " .!؟?،؛:\"'«»()[]{}"
