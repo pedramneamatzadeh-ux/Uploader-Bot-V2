@@ -40,6 +40,7 @@ from ...keyboards import (
 )
 from ...utils import (
     build_download_link,
+    clear_forward_range,
     fmt_tehran,
     get_default_channel_chat_id,
     go_to_ongoing_list,
@@ -70,6 +71,7 @@ async def handle_ongoing_text_cancel(
         context.user_data.pop("ongoing_upload", None)
         context.user_data.pop("ongoing_new", None)
         context.user_data.pop("ongoing_edit", None)
+        clear_forward_range(context)
         await update.message.reply_text(
             "❌ عملیات لغو شد.",
             reply_markup=main_menu_for(update.effective_user.id),

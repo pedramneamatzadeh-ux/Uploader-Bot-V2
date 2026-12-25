@@ -3,6 +3,7 @@
 import json
 import logging
 import sqlite3
+import uuid
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -373,6 +374,92 @@ class UploadsMixin:
             )
 
             return cursor.rowcount > 0
+
+    def split_upload_range(
+        self,
+        session_id: str,
+        apply: bool = False,
+    ) -> Dict[str, Any]:
+        """فاز ۱: تکی‌کردن بازه‌ی یک لینک (قسمت‌ها ↔ پیام‌های کانال).
+
+        جفت‌ها به ترتیب تایپ کاربر ساخته می‌شوند (قسمت i ↔ پیام i).
+        شرط اجرا: هر دو فهرست بیش از یک آیدی داشته باشند و طولشان برابر
+        باشد؛ وگرنه هیچ تغییری نمی‌کند و `reason` برمی‌گردد:
+        «not_found» | «not_range» | «mismatch».
+
+        با `apply=True`: لینک اصلی اولین جفت را نگه می‌دارد (همان
+        `session_id` ⇒ لینک تکیِ فعلی، دانلودها/گزارش‌ها/نام ظاهری‌اش
+        حفظ می‌شوند) و بقیه لینک‌های تازه می‌گیرند. لینک فصل (share_code)
+        دست‌نخورده می‌ماند چون کلیدش (نام+فصل+پارت) عوض نشده است.
+        خروجی: {ok, reason, pairs:[(episode,msg_id)], episodes, messages,
+        count, session_id, quality, episode_range, channel_msg_range}
+        """
+        from ..utils import parse_id_list
+
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM uploads WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if not row:
+                return {
+                    "ok": False, "reason": "not_found", "session_id": session_id,
+                    "pairs": [], "episodes": [], "messages": [], "count": 0,
+                }
+
+            data = dict(row)
+            episodes = parse_id_list(
+                data.get("episode_range") or "", allow_zero=True
+            ) or []
+            messages = parse_id_list(data.get("channel_msg_range") or "") or []
+            base = {
+                "session_id": session_id,
+                "quality": data.get("quality"),
+                "episode_range": data.get("episode_range"),
+                "channel_msg_range": data.get("channel_msg_range"),
+                "episodes": episodes,
+                "messages": messages,
+            }
+
+            if len(episodes) < 2 or len(messages) < 2:
+                return {**base, "ok": False, "reason": "not_range",
+                        "pairs": [], "count": 0}
+
+            pairs = list(zip(episodes, messages))
+            if len(episodes) != len(messages):
+                return {**base, "ok": False, "reason": "mismatch",
+                        "pairs": pairs, "count": len(pairs)}
+
+            result = {**base, "ok": True, "reason": "",
+                      "pairs": pairs, "count": len(pairs)}
+            if not apply:
+                return result
+
+            # لینک اصلی = اولین قسمت (session_id و وابسته‌هایش حفظ می‌شود)
+            connection.execute(
+                """
+                UPDATE uploads
+                SET episode_range = ?, channel_msg_range = ?
+                WHERE session_id = ?
+                """,
+                (str(pairs[0][0]), str(pairs[0][1]), session_id),
+            )
+
+            columns = list(data.keys())
+            for episode, msg_id in pairs[1:]:
+                new_row = dict(data)
+                new_row["session_id"] = str(uuid.uuid4())
+                new_row["episode_range"] = str(episode)
+                new_row["channel_msg_range"] = str(msg_id)
+                connection.execute(
+                    f"""
+                    INSERT INTO uploads ({", ".join(columns)})
+                    VALUES ({", ".join("?" for _ in columns)})
+                    """,
+                    tuple(new_row[col] for col in columns),
+                )
+
+            return result
 
     # ------------------------------------------------------------------
     # اتمام پخش برگشت‌پذیر (مرحله ۴ — R7)

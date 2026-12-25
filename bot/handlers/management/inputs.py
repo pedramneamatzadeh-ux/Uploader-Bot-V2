@@ -31,10 +31,15 @@ from ...keyboards import (
 )
 from ...utils import (
     build_download_link,
+    clear_forward_range,
     fmt_tehran,
+    forward_range_step,
+    forwarded_channel_message_id,
     get_database_name,
     go_to_main_menu,
+    is_forwarded_message,
     is_other_season_name,
+    normalize_channel_input,
     normalize_digits,
     normalize_id_list_text,
     normalize_optional_text,
@@ -79,9 +84,42 @@ async def handle_edit_input(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> int:
+    if not update.message:
+        return MANAGE_EDIT
     chat_id = update.message.chat_id
-    text = update.message.text.strip()
     manage = _manage(context)
+
+    # فاز ۱: فوروارد پیام/فایل اول و آخر کانال — فقط در انتظار «محدوده
+    # پیام کانال» (افزودن کیفیت یا ویرایش محدوده) معنا دارد.
+    fwd_id = forwarded_channel_message_id(update.message)
+    if fwd_id is not None:
+        in_range_ctx = bool(
+            context.user_data.get("aq_waiting")
+        ) or context.user_data.get("edit_field") == "channel"
+        if not in_range_ctx:
+            await update.message.reply_text(
+                "⚠️ فوروارد فقط برای ورودی «محدوده پیام کانال» است."
+            )
+            return MANAGE_EDIT
+        step = forward_range_step(context, "manage_edit", fwd_id)
+        if isinstance(step, int):
+            await update.message.reply_text(
+                f"📩 پیام اول کانال ثبت شد: {step}\n"
+                "حالا پیام/فایل **آخر** کانال را هم فوروارد کن."
+            )
+            return MANAGE_EDIT
+        text = step
+    elif is_forwarded_message(update.message):
+        await update.message.reply_text(
+            "⚠️ این فوروارد از کانال نیست؛ پیام/فایل کانال را فوروارد کن "
+            "یا عدد/لینک بفرست."
+        )
+        return MANAGE_EDIT
+    else:
+        if not update.message.text:
+            return MANAGE_EDIT
+        clear_forward_range(context, "manage_edit")
+        text = update.message.text.strip()
 
     # --- تغییر نام انیمه (ظاهری/واقعی) — مرحله ۵ج ---
     rename_mode = context.user_data.get("rename_waiting")
@@ -208,6 +246,7 @@ async def handle_edit_input(
         return MANAGE_GROUPS
 
     if text.lower() == "/cancel":
+        clear_forward_range(context)
         await update.message.reply_text("❌ ویرایش لغو شد.")
         # R12-1 (بهداشت): کلیدهای موقت در مسیر لغو هم پاک می‌شوند
         # (قبلاً فقط مسیر موفقیت آن‌ها را برمی‌داشت).
@@ -264,8 +303,8 @@ async def handle_edit_input(
             "part_num": ref.get("part_num"),
             "episode_range": ref["episode_range"],
             "quality": quality,
-            # R22: ذخیرهٔ یکدست متن آیدی‌ها
-            "channel_msg_range": normalize_id_list_text(text),
+            # R22 + فاز ۱: ذخیرهٔ یکدست (لینک/فوروارد هم به بازه عددی تبدیل می‌شود)
+            "channel_msg_range": normalize_channel_input(text),
             "is_ongoing": ref.get("is_ongoing", 0),
             "ongoing_anime_id": ref.get("ongoing_anime_id"),
             "anime_type": ref.get("anime_type", ""),
@@ -406,8 +445,11 @@ async def handle_edit_input(
         if free_episode is not None:
             # R54: برچسب آزاد فرعی — فاصله‌های داخلی حفظ می‌شود
             text = free_episode
+        elif field == "channel":
+            # فاز ۱: لینک/فوروارد هم به بازهٔ عددی تبدیل می‌شود
+            text = normalize_channel_input(text)
         else:
-            # R22: یکدست‌سازی فهرست آیدی‌ها/قسمت‌ها هنگام ذخیره
+            # R22: یکدست‌سازی فهرست قسمت‌ها هنگام ذخیره
             text = normalize_id_list_text(text)
     elif field == "part":
         text = normalize_optional_text(text)
@@ -481,4 +523,5 @@ async def cancel_management(
         reply_markup=main_menu_for(update.effective_user.id),
     )
     context.user_data.pop("manage", None)
+    clear_forward_range(context)
     return ConversationHandler.END

@@ -93,12 +93,36 @@ class OngoingMixin:
         self,
         page: int = 0,
         active_only: bool = False,
+        term: Optional[str] = None,
+        sort: str = "updated",
+        status_filter: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        where_clause = (
-            "WHERE status = 'active'"
-            if active_only
-            else ""
+        """فاز ۱: جست‌وجو/مرتب‌سازی/فیلتر وضعیت مثل لیست مدیریت فایل‌ها.
+        sort: «updated» (آخرین فعالیت — پیش‌فرض قدیمی) | «new» | «old» | «alpha».
+        status_filter («active»/«inactive») بر active_only مقدم است."""
+        order = {
+            "updated": "updated_at DESC, created_at DESC",
+            "new": "created_at DESC",
+            "old": "created_at ASC",
+            "alpha": "anime_name COLLATE NOCASE ASC",
+        }.get(sort, "updated_at DESC, created_at DESC")
+        conditions = []
+        params: List[Any] = []
+        effective_status = (
+            status_filter
+            if status_filter in ("active", "inactive")
+            else ("active" if active_only else None)
         )
+        if effective_status:
+            conditions.append("COALESCE(status, 'active') = ?")
+            params.append(effective_status)
+        if term:
+            conditions.append("anime_name LIKE ?")
+            params.append(f"%{term}%")
+        where_clause = (
+            f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        )
+        params.extend([config.PAGE_SIZE, page * config.PAGE_SIZE])
 
         with self.connect() as connection:
             rows = connection.execute(
@@ -114,13 +138,10 @@ class OngoingMixin:
                     updated_at
                 FROM ongoing_animes
                 {where_clause}
-                ORDER BY updated_at DESC, created_at DESC
+                ORDER BY {order}
                 LIMIT ? OFFSET ?
                 """,
-                (
-                    config.PAGE_SIZE,
-                    page * config.PAGE_SIZE,
-                ),
+                tuple(params),
             ).fetchall()
 
         return [dict(row) for row in rows]
@@ -128,11 +149,24 @@ class OngoingMixin:
     def count_ongoing_animes(
         self,
         active_only: bool = False,
+        term: Optional[str] = None,
+        status_filter: Optional[str] = None,
     ) -> int:
+        conditions = []
+        params: List[Any] = []
+        effective_status = (
+            status_filter
+            if status_filter in ("active", "inactive")
+            else ("active" if active_only else None)
+        )
+        if effective_status:
+            conditions.append("COALESCE(status, 'active') = ?")
+            params.append(effective_status)
+        if term:
+            conditions.append("anime_name LIKE ?")
+            params.append(f"%{term}%")
         where_clause = (
-            "WHERE status = 'active'"
-            if active_only
-            else ""
+            f"WHERE {' AND '.join(conditions)}" if conditions else ""
         )
 
         with self.connect() as connection:
@@ -141,7 +175,8 @@ class OngoingMixin:
                 SELECT COUNT(*)
                 FROM ongoing_animes
                 {where_clause}
-                """
+                """,
+                tuple(params),
             ).fetchone()[0]
 
     def update_ongoing_anime(

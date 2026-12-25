@@ -1006,6 +1006,124 @@ async def _dispatch_management(
         await show_link_detail(chat_id, context, session_id)
         return MANAGE_DETAIL
 
+    # --- فاز ۱: تکی‌کردن بازه (پیش‌نمایش جفت‌ها ← تأیید ← اجرا) ---
+    if data.startswith("mg_split_confirm:"):
+        session_id = data.split(":", 1)[1]
+        link = db.get_upload_by_id(session_id)
+        if not link:
+            await query.answer("❌ لینک پیدا نشد.", show_alert=True)
+            return MANAGE_DETAIL
+        res = db.split_upload_range(session_id, apply=True)
+        if not res["ok"]:
+            await query.answer(
+                "❌ تکی‌کردن انجام نشد (تعداد قسمت‌ها با پیام‌ها برابر نیست).",
+                show_alert=True,
+            )
+            await show_link_detail(chat_id, context, session_id)
+            return MANAGE_DETAIL
+
+        toast = f"✂️ بازه تکی شد: {res['count']} لینک تک‌قسمتی ساخته شد."
+        m_name = manage.get("name") or link["anime_name"]
+        m_season = manage.get("season")
+        if m_season is None:
+            m_season = link.get("season_num") or ""
+        m_part = manage.get("part")
+        if m_part is None:
+            m_part = link.get("part_num") or ""
+        gtype = link.get("anime_type") or ""
+
+        if gtype == "سینمایی":
+            manage["l4"] = db.get_group_links(
+                m_name, m_season, m_part,
+                episode_range=None, anime_type=gtype,
+            )
+            manage["level"] = 4
+            context.user_data["manage"] = manage
+            await query.answer(toast)
+            await show_quality_list(chat_id, context)
+            return MANAGE_QUALITIES
+
+        # فهرست قسمت‌ها برای مسیر ناوبری فعلی بازسازی می‌شود (مثل m2)
+        entries = db.get_episode_entries(
+            m_name, m_season, m_part, anime_type=gtype
+        )
+        entries.sort(key=_episode_sort_key)
+        manage["l3"] = entries
+        manage["level"] = 3
+        manage["ep_page"] = 0
+        manage.pop("episode", None)
+        manage.pop("l4", None)
+        context.user_data["manage"] = manage
+        await query.answer(toast)
+        await show_episode_list(chat_id, context)
+        return MANAGE_EPISODES
+
+    if data.startswith("mg_split:"):
+        session_id = data.split(":", 1)[1]
+        link = db.get_upload_by_id(session_id)
+        if not link:
+            await query.answer("❌ لینک پیدا نشد.", show_alert=True)
+            return MANAGE_DETAIL
+        res = db.split_upload_range(session_id)
+        back_kb = InlineKeyboardMarkup(
+            [[ib("◀️ بازگشت", callback_data=f"view_link:{session_id}")]]
+        )
+        if res["reason"] == "mismatch":
+            await query.edit_message_text(
+                "✂️ تکی‌کردن بازه ممکن نیست:\n\n"
+                f"📺 قسمت‌ها ({len(res['episodes'])}): {link['episode_range']}\n"
+                f"🔢 پیام‌های کانال ({len(res['messages'])}): "
+                f"{link['channel_msg_range']}\n\n"
+                "تعداد قسمت‌ها با تعداد پیام‌ها برابر نیست؛ "
+                "اول یکی‌شان را ویرایش کن، بعد تکی کن.",
+                reply_markup=back_kb,
+            )
+            await query.answer()
+            return MANAGE_DETAIL
+        if not res["ok"]:
+            await query.answer(
+                "❌ این لینک بازهٔ چندتایی ندارد.", show_alert=True
+            )
+            return MANAGE_DETAIL
+
+        pairs = res["pairs"]
+        shown = pairs[:6]
+        pair_lines = [
+            f"• قسمت {ep} ← پیام {mid}" for ep, mid in shown
+        ]
+        if len(pairs) > len(shown):
+            pair_lines.append(f"… و {len(pairs) - len(shown)} جفت دیگر")
+
+        await query.edit_message_text(
+            "✂️ تکی‌کردن بازه\n\n"
+            f"🎬 {link['anime_name']} | {format_quality(link['quality'])}\n"
+            f"📺 قسمت‌ها: {link['episode_range']}\n"
+            f"🔢 پیام‌ها: {link['channel_msg_range']}\n\n"
+            f"جفت‌های ساخته‌شده ({len(pairs)}):\n"
+            + "\n".join(pair_lines)
+            + "\n\n⚠️ لینک تکی فعلی بعد از تکی‌شدن فقط قسمت اول را می‌دهد.\n"
+            "🔗 لینک فصل تغییری نمی‌کند.\n"
+            "📥 دانلودها و گزارش‌های این لینک روی قسمت اول می‌مانند.",
+            reply_markup=InlineKeyboardMarkup(
+                [
+                    [
+                        ib(
+                            "✅ بله، تکی کن",
+                            callback_data=f"mg_split_confirm:{session_id}",
+                            style="success",
+                        ),
+                        ib(
+                            "❌ انصراف",
+                            callback_data=f"view_link:{session_id}",
+                            style="danger",
+                        ),
+                    ]
+                ]
+            ),
+        )
+        await query.answer()
+        return MANAGE_DETAIL
+
     if data.startswith("add_quality:"):
         # P17 — دکمه از صفحه‌ی جزئیات به لیست کیفیت‌ها منتقل شد؛
         # state هم همان MANAGE_QUALITIES می‌ماند.

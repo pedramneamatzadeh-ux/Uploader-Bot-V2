@@ -46,6 +46,7 @@ from .constants import (
     ONGOING_DETAIL,
     ONGOING_EDIT,
     ONGOING_LIST,
+    ONGOING_SEARCH,
     ONGOING_UPLOAD_CONFIRM,
     ONGOING_UPLOAD_DB_SELECT,
     ONGOING_UPLOAD_EPISODE,
@@ -60,6 +61,7 @@ from .constants import (
     POST_MANAGE_DETAIL,
     POST_MANAGE_EDIT,
     POST_MANAGE_LIST,
+    POST_MANAGE_SEARCH,
     POST_UPLOAD_MESSAGES,
     POST_UPLOAD_NAME,
     SEASON_NUM,
@@ -131,6 +133,7 @@ from .handlers.ongoing import (
     receive_ongoing_create_part,
     receive_ongoing_create_season,
     receive_ongoing_multi_range,
+    receive_ongoing_search,
     receive_ongoing_single_range,
     receive_ongoing_upload_episode,
     select_ongoing_database,
@@ -143,6 +146,7 @@ from .handlers.posts import (
     receive_post_messages,
     receive_post_name,
     receive_post_rename,
+    receive_post_search,
     start_posts,
 )
 from .handlers.stats import handle_stats_callback, show_stats
@@ -275,6 +279,8 @@ def _build_upload_conversation() -> ConversationHandler:
             ],
             # پرسش محدوده پیام هر کیفیت، به ترتیب انتخاب
             MULTI_QUALITY_CHANNEL: [
+                # فاز ۱: فوروارد پیام/فایل کانال قبل از متن چک می‌شود
+                MessageHandler(filters.FORWARDED, multi_quality_channel_range),
                 MessageHandler(filters.TEXT & ~filters.COMMAND, multi_quality_channel_range)
             ],
             CONFIRM: [
@@ -314,6 +320,13 @@ def _build_ongoing_conversation(quality_pattern: str) -> ConversationHandler:
                 CallbackQueryHandler(handle_ongoing_manage_callback),
             ],
             ONGOING_DETAIL: [
+                CallbackQueryHandler(handle_ongoing_manage_callback),
+            ],
+            ONGOING_SEARCH: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    receive_ongoing_search,
+                ),
                 CallbackQueryHandler(handle_ongoing_manage_callback),
             ],
             ONGOING_CREATE_NAME: [
@@ -377,6 +390,9 @@ def _build_ongoing_conversation(quality_pattern: str) -> ConversationHandler:
             ],
             ONGOING_UPLOAD_SINGLE_RANGE: [
                 MessageHandler(
+                    filters.FORWARDED, receive_ongoing_single_range
+                ),
+                MessageHandler(
                     filters.TEXT & ~filters.COMMAND,
                     receive_ongoing_single_range,
                 ),
@@ -392,6 +408,9 @@ def _build_ongoing_conversation(quality_pattern: str) -> ConversationHandler:
                 ),
             ],
             ONGOING_UPLOAD_MULTI_RANGE: [
+                MessageHandler(
+                    filters.FORWARDED, receive_ongoing_multi_range
+                ),
                 MessageHandler(
                     filters.TEXT & ~filters.COMMAND,
                     receive_ongoing_multi_range,
@@ -445,6 +464,7 @@ def _build_management_conversation() -> ConversationHandler:
                 CallbackQueryHandler(handle_management_callback),
             ],
             MANAGE_EDIT: [
+                MessageHandler(filters.FORWARDED, handle_edit_input),
                 MessageHandler(filters.TEXT & ~filters.COMMAND,
                                handle_edit_input),
                 # رفع باگ ۵د-۲: دکمه‌ها در حالت انتظار تایپ هم بی‌پاسخ نمانند
@@ -471,6 +491,7 @@ def _build_management_conversation() -> ConversationHandler:
                 ),
             ],
             MULTI_QUALITY_CHANNEL: [
+                MessageHandler(filters.FORWARDED, multi_quality_channel_range),
                 MessageHandler(filters.TEXT & ~filters.COMMAND,
                                multi_quality_channel_range),
             ],
@@ -599,6 +620,12 @@ def _build_post_conversation() -> ConversationHandler:
                 # B4: انتظار متن «نام جدید پست»
                 MessageHandler(filters.TEXT & ~filters.COMMAND,
                                receive_post_rename),
+            ],
+            POST_MANAGE_SEARCH: [
+                # فاز ۱: انتظار متن جست‌وجوی نام پست
+                MessageHandler(filters.TEXT & ~filters.COMMAND,
+                               receive_post_search),
+                CallbackQueryHandler(handle_post_manage_callback),
             ],
         },
         fallbacks=[

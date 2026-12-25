@@ -196,8 +196,138 @@ def format_id_list_error(reason: str) -> str:
         return f"تعداد آیدی‌ها زیاد است (حداکثر {MAX_ID_LIST} آیدی)."
     return (
         "فرمت نامعتبر است. فرمت‌های مجاز: 10 (تکی) | 10-15 (بازه) | "
-        "10,13,17 (چندتایی) | 10,13-15,17 (ترکیبی)"
+        "10,13,17 (چندتایی) | 10,13-15,17 (ترکیبی)\n"
+        "🔗 یا لینک پیام اول و آخر کانال (t.me/c/...) را پشت‌سرهم بفرست"
     )
+
+
+# ---------------------------------------------------------------------------
+# فاز ۱: ورودی لینک و فوروارد برای بازه‌ی پیام کانال
+# فقط آیدی پیام از لینک/فوروارد برداشته می‌شود؛ مدل ذخیره همان عدد است.
+# ---------------------------------------------------------------------------
+
+_CHANNEL_LINK_RE = re.compile(
+    r"(?:https?://)?(?:t\.me|telegram\.me)/c/\d+/(\d+)",
+    re.IGNORECASE,
+)
+
+
+def extract_channel_link_ids(text: Optional[str]) -> List[int]:
+    """آیدی پیام‌های کانال داخل متن («t.me/c/<chat>/<msg>») را برمی‌گرداند."""
+    clean = normalize_digits(str(text or ""))
+    return [int(m.group(1)) for m in _CHANNEL_LINK_RE.finditer(clean)]
+
+
+def channel_link_range_text(text: Optional[str]) -> Optional[str]:
+    """تبدیل یک/دو لینک کانال به متن بازه («16024» یا «16024-16035»).
+
+    فقط وقتی متن **فقط** از لینک‌ها (و فاصله/ویرگول) تشکیل شده باشد.
+    ترکیب لینک با عدد یا متن دیگر (`5, لینک`) عمداً پذیرفته نمی‌شود تا
+    با فرمت عددی قاطی نشود. بیش از دو لینک هم نامعتبر است.
+    None یعنی «به‌عنوان ورودی لینکی معتبر نیست»."""
+    ids = extract_channel_link_ids(text)
+    if not ids:
+        return None
+    remainder = _CHANNEL_LINK_RE.sub("", normalize_digits(str(text or "")))
+    if remainder.strip(" \t\r\n,;:|"):
+        return None
+    if len(ids) == 1:
+        return str(ids[0])
+    if len(ids) == 2:
+        lo, hi = sorted(ids)
+        return str(lo) if lo == hi else f"{lo}-{hi}"
+    return None
+
+
+def normalize_channel_input(text: Optional[str]) -> str:
+    """متن آمادهٔ ذخیره برای محدوده پیام کانال: لینک‌ها به بازه تبدیل
+    می‌شوند، وگرنه همان یکدست‌سازی عددی قبلی."""
+    linked = channel_link_range_text(text)
+    if linked is not None:
+        return linked
+    return normalize_id_list_text(text)
+
+
+_FORWARD_RANGE_KEY = "_fwd_range"
+
+
+def is_forwarded_message(message: Any) -> bool:
+    """پیام فورواردشده است یا نه (مبدأ مدرن یا قدیمی)."""
+    if message is None:
+        return False
+    if getattr(message, "forward_origin", None) is not None:
+        return True
+    return getattr(message, "forward_from_chat", None) is not None
+
+
+def forwarded_channel_message_id(message: Any) -> Optional[int]:
+    """اگر پیام از یک **کانال** فوروارد شده باشد، آیدی اصلی‌اش در کانال.
+
+    مبدأ فوروارد (MessageOriginChannel) ملاک است؛ آیدیِ پیامِ فورواردشده
+    در چت ربات به کار نمی‌آید. فوروارد از کاربر/چت عادی برمی‌گرداند None.
+    """
+    if message is None:
+        return None
+    origin = getattr(message, "forward_origin", None)
+    if origin is not None:
+        if type(origin).__name__ != "MessageOriginChannel":
+            return None
+        mid = getattr(origin, "message_id", None)
+        if not mid:
+            return None
+        try:
+            return int(mid)
+        except (TypeError, ValueError):
+            return None
+    # fallback قدیمی (forward_from_chat)
+    fchat = getattr(message, "forward_from_chat", None)
+    fmid = getattr(message, "forward_from_message_id", None)
+    if fchat is not None and fmid:
+        try:
+            return int(fmid)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def forward_range_step(
+    context: ContextTypes.DEFAULT_TYPE,
+    tag: str,
+    msg_id: int,
+) -> Union[int, str]:
+    """دومرحله‌ای فوروارد: بار اول آیدی (int) ذخیره و برگردانده می‌شود؛
+    بار دوم متن بازه («اول-آخر») برمی‌گردد و pending پاک می‌شود."""
+    store = context.user_data.get(_FORWARD_RANGE_KEY)
+    if not isinstance(store, dict):
+        store = {}
+        context.user_data[_FORWARD_RANGE_KEY] = store
+    pending = store.get(tag)
+    if pending is None:
+        store[tag] = int(msg_id)
+        return int(msg_id)
+    store.pop(tag, None)
+    if not store:
+        context.user_data.pop(_FORWARD_RANGE_KEY, None)
+    lo, hi = sorted((int(pending), int(msg_id)))
+    return str(lo) if lo == hi else f"{lo}-{hi}"
+
+
+def clear_forward_range(
+    context: ContextTypes.DEFAULT_TYPE,
+    tag: Optional[str] = None,
+) -> None:
+    """پاک‌کردن pending فوروارد (یک برچسب مشخص یا همه — هنگام لغو/تایپ)."""
+    try:
+        if tag is None:
+            context.user_data.pop(_FORWARD_RANGE_KEY, None)
+            return
+        store = context.user_data.get(_FORWARD_RANGE_KEY)
+        if isinstance(store, dict):
+            store.pop(tag, None)
+            if not store:
+                context.user_data.pop(_FORWARD_RANGE_KEY, None)
+    except (AttributeError, TypeError):
+        pass
 
 
 def parse_range(rng: Optional[str]) -> Optional[Tuple[int, int]]:
@@ -263,7 +393,16 @@ def validate_episode_input(text: Optional[str]) -> Tuple[bool, str]:
 
 
 def validate_channel_input(text: Optional[str]) -> Tuple[bool, str]:
-    """R22: آیدی/بازه پیام کانال — تکی/بازه/چندتایی/ترکیبی."""
+    """R22: آیدی/بازه پیام کانال — تکی/بازه/چندتایی/ترکیبی.
+    فاز ۱: یک یا دو لینک کانال (t.me/c/...) هم به‌عنوان بازه پذیرفته
+    می‌شود؛ ولی ترکیب لینک با عدد/متن دیگر پذیرفته نیست."""
+    if extract_channel_link_ids(text):
+        if channel_link_range_text(text) is None:
+            return False, (
+                "فرمت لینک‌ها نامعتبر است. یا فقط دو لینک پیام اول و آخر "
+                "کانال را بفرست، یا فقط عدد (مثل 16024-16035)."
+            )
+        return True, ""
     _, reason = _parse_id_list_reason(text)
     if reason:
         return False, format_id_list_error(reason)

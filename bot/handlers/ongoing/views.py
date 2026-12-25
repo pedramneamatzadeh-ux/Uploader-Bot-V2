@@ -56,6 +56,19 @@ from ...utils import (
 
 logger = logging.getLogger(__name__)
 
+# فاز ۱: چرخهٔ مرتب‌سازی/فیلتر لیست درحال پخش (هم‌الگو با مدیریت فایل‌ها)
+OG_SORT_MODES = ["updated", "new", "old", "alpha"]
+OG_SORT_LABELS = {
+    "updated": "آخرین فعالیت",
+    "new": "جدیدترین",
+    "old": "قدیمی‌ترین",
+    "alpha": "الفبایی",
+}
+OG_FILTER_MODES = ["all", "active", "inactive"]
+OG_FILTER_LABELS = {
+    "all": "همه", "active": "فقط فعال", "inactive": "فقط غیرفعال",
+}
+
 
 async def show_ongoing_anime_list(
     chat_id: int,
@@ -63,18 +76,53 @@ async def show_ongoing_anime_list(
     page: int = 0,
 ) -> None:
     manage = context.user_data.get("ongoing_manage", {})
-    items = db.get_ongoing_animes(page=page, active_only=False)
-    total = db.count_ongoing_animes(active_only=False)
+    # فاز ۱: جست‌وجو/مرتب‌سازی/فیلتر وضعیت (هم‌الگو با مدیریت فایل‌ها)
+    term = manage.get("search_term")
+    sort = manage.get("sort", "updated")
+    status_filter = manage.get("status_filter", "all")
+    items = db.get_ongoing_animes(
+        page=page, term=term, sort=sort, status_filter=status_filter,
+    )
+    total = db.count_ongoing_animes(term=term, status_filter=status_filter)
     pages = total_pages(total, config.PAGE_SIZE)
 
+    title = (
+        f"🔍 نتایج جستجو برای «{term}»:\n"
+        if term
+        else "📋 لیست انیمه‌های درحال پخش:\n"
+    )
+    sort_filter_row = [
+        ib(
+            f"🔃 مرتب: {OG_SORT_LABELS.get(sort, 'آخرین فعالیت')}",
+            "primary",
+            callback_data="og_sort",
+        ),
+        ib(
+            f"🎚 وضعیت: {OG_FILTER_LABELS.get(status_filter, 'همه')}",
+            "primary",
+            callback_data="og_filter",
+        ),
+    ]
+    search_row = [ib("🔍 جستجو", "primary", callback_data="og_search")]
+    if term:
+        search_row.append(
+            ib("✖️ حذف جستجو", "danger", callback_data="og_search_clear")
+        )
+
     if not items:
-        text = "📋 لیست انیمه‌های درحال پخش:\n\nهنوز انیمه‌ای ثبت نشده است."
+        text = title + (
+            "با فیلتر فعلی چیزی پیدا نشد. 😕"
+            if (term or status_filter != "all")
+            else "\nهنوز انیمه‌ای ثبت نشده است."
+        )
         keyboard = [
             [ib("➕ افزودن انیمه", "success", callback_data="og_add")],
+            sort_filter_row,
+            search_row,
             [ib("🏠 منوی اصلی", "danger", callback_data="og_back_menu")],
         ]
     else:
-        lines = ["📋 لیست انیمه‌های درحال پخش:\n"]
+        lines = [title]
         keyboard = []
 
         for idx, item in enumerate(items, start=1):
@@ -120,6 +168,8 @@ async def show_ongoing_anime_list(
                 ib("📤 آپلود قسمت", "success", callback_data="og_to_upload"),
             ]
         )
+        keyboard.append(sort_filter_row)
+        keyboard.append(search_row)
         keyboard.append(
             [ib("🏠 منوی اصلی", "danger", callback_data="og_back_menu")]
         )
@@ -205,6 +255,14 @@ async def show_ongoing_anime_detail(
             ib("🗑️ حذف", "danger", callback_data=f"og_delete:{anime_id}"),
         ],
         finish_row,
+        [
+            # فاز ۱: لینک فصل (کپی لینک/کد اشتراک)
+            ib(
+                "🔗 لینک این فصل",
+                "success",
+                callback_data=f"og_group_link:{anime_id}",
+            )
+        ],
         [
             ib("📋 بازگشت به لیست", "danger", callback_data="og_back_list"),
             ib("🏠 منوی اصلی", "danger", callback_data="og_back_menu"),

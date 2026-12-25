@@ -17,6 +17,7 @@ from ...constants import (
     ONGOING_EDIT,
     ONGOING_FIELD_MAP,
     ONGOING_LIST,
+    ONGOING_SEARCH,
     ONGOING_UPLOAD_CONFIRM,
     ONGOING_UPLOAD_DB_SELECT,
     ONGOING_UPLOAD_EPISODE,
@@ -41,6 +42,7 @@ from ...keyboards import (
 )
 from ...utils import (
     build_download_link,
+    build_group_link,
     fmt_tehran,
     get_default_channel_chat_id,
     go_to_main_menu,
@@ -52,7 +54,12 @@ from ...utils import (
 )
 
 from .upload import prompt_ongoing_db_or_episode, show_ongoing_upload_select
-from .views import show_ongoing_anime_detail, show_ongoing_anime_list
+from .views import (
+    OG_FILTER_MODES,
+    OG_SORT_MODES,
+    show_ongoing_anime_detail,
+    show_ongoing_anime_list,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +71,10 @@ async def start_ongoing_manage(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> int:
-    context.user_data["ongoing_manage"] = {"page": 0}
+    context.user_data["ongoing_manage"] = {
+        "page": 0, "search_term": None,
+        "sort": "updated", "status_filter": "all",
+    }
     await show_ongoing_anime_list(update.message.chat_id, context, 0)
     return ONGOING_LIST
 
@@ -104,6 +114,84 @@ async def handle_ongoing_manage_callback(
         await show_ongoing_anime_list(chat_id, context, page)
         await query.answer()
         return ONGOING_LIST
+
+    # --- فاز ۱: جست‌وجو / مرتب‌سازی / فیلتر وضعیت / لینک فصل ---
+    if data == "og_search":
+        await query.edit_message_text(
+            "🔍 عبارت جستجو را وارد کن (بخشی از نام انیمه):\n\n"
+            "برای لغو، دکمهٔ «◀️ بازگشت» را بزن.",
+            reply_markup=InlineKeyboardMarkup(
+                [[ib("◀️ بازگشت", "danger", callback_data="og_back_list")]]
+            ),
+        )
+        await query.answer()
+        return ONGOING_SEARCH
+
+    if data == "og_search_clear":
+        manage["search_term"] = None
+        manage["page"] = 0
+        context.user_data["ongoing_manage"] = manage
+        await show_ongoing_anime_list(chat_id, context, 0)
+        await query.answer()
+        return ONGOING_LIST
+
+    if data == "og_sort":
+        current = manage.get("sort", "updated")
+        idx = OG_SORT_MODES.index(current) if current in OG_SORT_MODES else -1
+        manage["sort"] = OG_SORT_MODES[(idx + 1) % len(OG_SORT_MODES)]
+        manage["page"] = 0
+        context.user_data["ongoing_manage"] = manage
+        await show_ongoing_anime_list(chat_id, context, 0)
+        await query.answer()
+        return ONGOING_LIST
+
+    if data == "og_filter":
+        current = manage.get("status_filter", "all")
+        idx = (
+            OG_FILTER_MODES.index(current)
+            if current in OG_FILTER_MODES
+            else -1
+        )
+        manage["status_filter"] = OG_FILTER_MODES[
+            (idx + 1) % len(OG_FILTER_MODES)
+        ]
+        manage["page"] = 0
+        context.user_data["ongoing_manage"] = manage
+        await show_ongoing_anime_list(chat_id, context, 0)
+        await query.answer()
+        return ONGOING_LIST
+
+    if data.startswith("og_group_link:"):
+        anime_id = int(data.split(":", 1)[1])
+        item = db.get_ongoing_anime(anime_id)
+        if not item:
+            await query.answer("❌ انیمه پیدا نشد.", show_alert=True)
+            return ONGOING_DETAIL
+        # نوع گروه (سریالی/سینمایی) از لینک‌های همین سه‌تایی
+        gtype = "سریالی"
+        for g in db.get_upload_groups(item["anime_name"]):
+            if (
+                (g.get("season_num") or "") == (item.get("season_num") or "")
+                and (g.get("part_num") or "") == (item.get("part_num") or "")
+            ):
+                gtype = g.get("anime_type") or gtype
+                break
+        info = db.get_or_create_group_link(
+            item["anime_name"],
+            item.get("season_num") or "",
+            item.get("part_num") or "",
+            gtype,
+        )
+        link = await build_group_link(context, info["share_code"])
+        status_line = (
+            "✅ فعال" if (info["status"] or "active") == "active"
+            else "🔴 غیرفعال"
+        )
+        await query.answer(
+            f"{link}\nوضعیت لینک فصل: {status_line}",
+            show_alert=True,
+        )
+        return ONGOING_DETAIL
 
     if data == "og_add":
         context.user_data["ongoing_new"] = {}
