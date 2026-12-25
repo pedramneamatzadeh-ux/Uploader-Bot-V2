@@ -1141,6 +1141,123 @@ class YunaMixin:
         return dict(row) if row else None
 
     # ------------------------------------------------------------------
+    # فاز ۵: آمار بازی حدس انیمه در حافظه‌ی کاربر (ستون‌های users)
+    # ------------------------------------------------------------------
+    def get_user_game_stats(self, user_id: int) -> Dict[str, int]:
+        """{'score', 'streak', 'best'} — پیش‌فرض همه صفر."""
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT COALESCE(guess_score, 0), "
+                "COALESCE(guess_streak, 0), "
+                "COALESCE(guess_best, 0) "
+                "FROM users WHERE user_id = ?",
+                (int(user_id),),
+            ).fetchone()
+        if not row:
+            return {"score": 0, "streak": 0, "best": 0}
+        return {
+            "score": int(row[0] or 0),
+            "streak": int(row[1] or 0),
+            "best": int(row[2] or 0),
+        }
+
+    def record_game_result(
+        self, user_id: int, correct: bool
+    ) -> Dict[str, int]:
+        """ثبت نتیجهٔ یک دست بازی: درست ⇒ امتیاز+۱ و زنجیره+۱ (و رکورد)؛
+        غلط ⇒ زنجیره صفر. خروجی آمار تازه."""
+        stats = self.get_user_game_stats(user_id)
+        if correct:
+            stats["score"] += 1
+            stats["streak"] += 1
+            stats["best"] = max(stats["best"], stats["streak"])
+        else:
+            stats["streak"] = 0
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO users (user_id, guess_score, guess_streak, guess_best)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    guess_score = excluded.guess_score,
+                    guess_streak = excluded.guess_streak,
+                    guess_best = excluded.guess_best,
+                    last_activity = CURRENT_TIMESTAMP
+                """,
+                (
+                    int(user_id),
+                    stats["score"],
+                    stats["streak"],
+                    stats["best"],
+                ),
+            )
+        return stats
+
+    # ------------------------------------------------------------------
+    # فاز ۵: آمار شخصی کاربر («📊 آمار من»)
+    # ------------------------------------------------------------------
+    def get_user_stats(self, user_id: int) -> Dict[str, Any]:
+        """تعداد دانلود (کل و این ماه UTC)، پرتکرارترین انیمه، روزهای فعال."""
+        uid = int(user_id)
+        with self.connect() as connection:
+            total = connection.execute(
+                "SELECT COUNT(*) FROM downloads WHERE user_id = ?", (uid,)
+            ).fetchone()[0]
+            month = connection.execute(
+                """
+                SELECT COUNT(*) FROM downloads
+                WHERE user_id = ?
+                  AND downloaded_at >= datetime('now', 'start of month')
+                """,
+                (uid,),
+            ).fetchone()[0]
+            active_days = connection.execute(
+                """
+                SELECT COUNT(DISTINCT date(downloaded_at))
+                FROM downloads WHERE user_id = ?
+                """,
+                (uid,),
+            ).fetchone()[0]
+            top = connection.execute(
+                """
+                SELECT u.anime_name,
+                       COALESCE(u.season_num, '') AS season_num,
+                       COUNT(d.id) AS cnt
+                FROM downloads d
+                JOIN uploads u ON u.session_id = d.session_id
+                WHERE d.user_id = ?
+                GROUP BY u.anime_name, u.season_num
+                ORDER BY cnt DESC, MAX(d.id) DESC
+                LIMIT 1
+                """,
+                (uid,),
+            ).fetchone()
+            favorites = connection.execute(
+                "SELECT COUNT(*) FROM user_favorites WHERE user_id = ?",
+                (uid,),
+            ).fetchone()[0]
+            requests = connection.execute(
+                "SELECT COUNT(*) FROM anime_requests WHERE user_id = ?",
+                (uid,),
+            ).fetchone()[0]
+        return {
+            "total_downloads": int(total or 0),
+            "month_downloads": int(month or 0),
+            "active_days": int(active_days or 0),
+            "top_anime": (
+                {
+                    "anime_name": top["anime_name"],
+                    "season_num": top["season_num"] or "",
+                    "count": int(top["cnt"] or 0),
+                }
+                if top
+                else None
+            ),
+            "favorites_count": int(favorites or 0),
+            "requests_count": int(requests or 0),
+        }
+
+    # ------------------------------------------------------------------
     # پیام‌های گاه‌به‌گاه (فاز ب۵): لاگ ارسال + نامزدهای واجد شرایط
     # ------------------------------------------------------------------
     def record_yuna_proactive(

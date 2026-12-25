@@ -34,7 +34,7 @@ from ..database.yuna import (
 )
 from ..decorators import admin_only
 from ..keyboards import ib
-from .yuna_panel import panel_link_url
+from .yuna_panel import SEASON_TOKENS, _current_season, panel_link_url
 from ..utils import (
     build_group_link,
     fmt_tehran,
@@ -56,6 +56,7 @@ ADMIN_FEAT_PENDING_KEY = "yuna_admin_feat_pending"
 ADMIN_FEAT_VIEW_KEY = "yuna_admin_feat_view"
 # فاز ۳ اصلاحیه: متن دستی روزهای پخش در همین هاب
 ADMIN_SEASON_PENDING_KEY = "yuna_admin_season_pending"
+ADMIN_CURSEASON_PENDING_KEY = "yuna_admin_curseason_pending"
 FEAT_PAGE_SIZE = 10
 FEAT_DEFAULT_CATEGORIES = ("معرفی انیمه", "آموزشی", "اطلاع‌رسانی", "سرگرمی")
 _FEAT_LINK_RE = re.compile(r"^(https?://)?(t\.me|telegram\.me)/\S+$", re.IGNORECASE)
@@ -169,6 +170,7 @@ def hub_keyboard(
     open_tickets: int = 0,
     featured_count: int = 0,
     season_notes_count: int = 0,
+    current_season_label: str = "",
 ) -> InlineKeyboardMarkup:
     req_label = (
         f"📥 درخواست انیمه ⏳{open_requests}" if open_requests else "📥 درخواست انیمه"
@@ -186,6 +188,11 @@ def hub_keyboard(
         if season_notes_count
         else "🗓 متن روزهای پخش فصل"
     )
+    curseason_label = (
+        f"❄️ فصل جاری: {current_season_label}"
+        if current_season_label
+        else "❄️ فصل و سال جاری"
+    )
     # چیدمان هاب (درخواست مالک): پشتیبانی + درخواست انیمه (هر دو آبی)،
     # بعد پست‌های ویژه (فاز ۲ اصلاحیه: انتقال از تنظیمات به همین هاب؛
     # دکمه «کپی لینک پنل» حذف شد چون لینک در متن بالای هاب هست)،
@@ -198,6 +205,8 @@ def hub_keyboard(
             ],
             [ib(feat_label, callback_data="yadmin:feat", style="primary")],
             [ib(season_label, callback_data="yadmin:season_notes",
+                style="primary")],
+            [ib(curseason_label, callback_data="yadmin:curseason",
                 style="primary")],
             [ib("🏠 بازگشت به منوی اصلی", callback_data="yadmin:back_main")],
         ]
@@ -229,6 +238,7 @@ async def _render_hub(
             open_tickets,
             db.count_featured_packs(active_only=True),
             db.count_season_day_notes(),
+            _curseason_hub_label(),
         ),
         message_id,
     )
@@ -993,6 +1003,19 @@ async def handle_admin_pending_text(
                         or sup_pending.get("message_id"),
                     )
             return True
+
+    # پرامپت سال جاری (فاز ۳ اصلاحیه) قبل از بقیه
+    try:
+        curseason_pending = context.user_data.get(ADMIN_CURSEASON_PENDING_KEY)
+    except (AttributeError, TypeError):
+        curseason_pending = None
+    if isinstance(curseason_pending, dict):
+        if float(curseason_pending.get("expires") or 0) < time.time():
+            context.user_data.pop(ADMIN_CURSEASON_PENDING_KEY, None)
+        else:
+            return await _handle_curseason_pending_text(
+                update, context, curseason_pending
+            )
 
     # پرامپت متن دستی روز پخش (فاز ۳ اصلاحیه) قبل از بقیه
     try:
@@ -1854,6 +1877,94 @@ def _clear_season_pending(context) -> None:
         pass
 
 
+# ---------------------------------------------------------------------------
+# فصل و سال جاری (فاز ۳ اصلاحیه): سربرگ/پانویس بخش «انیمه‌های این فصل»
+# ---------------------------------------------------------------------------
+def _curseason_hub_label() -> str:
+    cs = _current_season()
+    if not cs:
+        return ""
+    return f"{cs['fa']} {cs['year']}".strip()
+
+
+async def _render_curseason(context, chat_id, message_id=None) -> None:
+    cs = _current_season()
+    if cs:
+        current_text = f"{cs['fa']} {cs['year']}".strip()
+    else:
+        current_text = "تنظیم نشده"
+    text = (
+        "❄️ <b>فصل و سال جاری</b>\n\n"
+        f"فعلی: {_feat_escape(current_text)}\n\n"
+        "این فصل در سربرگ «📺 انیمه‌های این فصل» پنل کاربر و پانویس "
+        "متن روزهای پخش نشان داده می‌شود (مثل «زمستان ۲۰۲۷» / "
+        "«☃️ Winter 2027»).\n"
+        "اول فصل را انتخاب کن، بعد سال را بنویس."
+    )
+    rows = []
+    for token, (fa, _en, emoji, _hdr) in SEASON_TOKENS.items():
+        mark = " ✅" if cs and cs["token"] == token else ""
+        rows.append(
+            [
+                ib(
+                    f"{emoji} {fa}{mark}",
+                    callback_data=f"yadmin:curseason_set:{token}",
+                    style="success" if mark else "primary",
+                )
+            ]
+        )
+    rows.append(
+        [
+            ib("✏️ تغییر سال",
+               callback_data="yadmin:curseason_year",
+               style="primary")
+        ]
+    )
+    if cs:
+        rows.append(
+            [
+                ib("🗑️ پاک‌کردن تنظیم فصل و سال",
+                   callback_data="yadmin:curseason_clear",
+                   style="danger")
+            ]
+        )
+    rows.append([ib("🔙 بازگشت به بخش یونا", callback_data="yadmin:home")])
+    await _render(context, chat_id, text, InlineKeyboardMarkup(rows), message_id)
+
+
+def _clear_curseason_pending(context) -> None:
+    try:
+        context.user_data.pop(ADMIN_CURSEASON_PENDING_KEY, None)
+    except (AttributeError, TypeError):
+        pass
+
+
+async def _handle_curseason_pending_text(update, context, pending) -> bool:
+    """گیرندهٔ متن سال جاری (پرامپت «تغییر سال» در هاب)."""
+    message = update.effective_message
+    if not message or not (message.text or ""):
+        return True
+    text = message.text.strip()
+    chat_id = pending.get("chat_id")
+    message_id = pending.get("message_id")
+    if text in _FEAT_CANCEL_WORDS:
+        _clear_curseason_pending(context)
+        await _render_curseason(context, chat_id, message_id)
+        return True
+    from ..utils import normalize_digits
+
+    digits = normalize_digits(text).strip()
+    if not digits.isdigit() or not (3 <= len(digits) <= 5):
+        await message.reply_text(
+            "❌ سال باید عدد باشد (مثل ۲۰۲۷ یا 1405) — دوباره بفرست یا «لغو» را بزن."
+        )
+        return True
+    db.set_setting("current_season_year", digits)
+    _clear_curseason_pending(context)
+    await _render_curseason(context, chat_id, message_id)
+    return True
+
+
 def _prompt_keyboard(request_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
@@ -1908,6 +2019,8 @@ async def handle_yuna_admin_callback(
             context.user_data.pop(ADMIN_FEAT_PENDING_KEY, None)
         if not data.startswith("yadmin:season"):
             context.user_data.pop(ADMIN_SEASON_PENDING_KEY, None)
+        if not data.startswith("yadmin:curseason"):
+            context.user_data.pop(ADMIN_CURSEASON_PENDING_KEY, None)
     except (AttributeError, TypeError):
         pass
 
@@ -2166,6 +2279,62 @@ async def handle_yuna_admin_callback(
         await _answer(query)
         if request_id is not None:
             await _render_detail(context, chat_id, request_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    # --- فصل و سال جاری (فاز ۳ اصلاحیه) ---
+    if data == "yadmin:curseason":
+        await _answer(query)
+        await _render_curseason(context, chat_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:curseason_set:"):
+        token = data.split(":", 2)[2] if data.count(":") >= 2 else ""
+        if token not in SEASON_TOKENS:
+            await _answer(query, "گزینه نامعتبر است.", alert=True)
+            return YUNA_ADMIN_PANEL
+        db.set_setting("current_season", token)
+        await _answer(query, f"❄️ فصل شد: {SEASON_TOKENS[token][0]}")
+        await _render_curseason(context, chat_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data == "yadmin:curseason_year":
+        await _answer(query)
+        try:
+            context.user_data[ADMIN_CURSEASON_PENDING_KEY] = {
+                "step": "curseason_year",
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "expires": time.time() + PENDING_TTL,
+            }
+        except (AttributeError, TypeError):
+            pass
+        cs = _current_season()
+        current_year = cs["year"] if cs and cs["year"] else "تنظیم نشده"
+        await _render(
+            context,
+            chat_id,
+            "✏️ سال جاری را بفرست (مثل ۲۰۲۷ یا 1405):\n\n"
+            f"فعلی: {_feat_escape(current_year)}\n"
+            "برای انصراف «لغو» را بفرست.",
+            InlineKeyboardMarkup(
+                [[ib("❌ انصراف", callback_data="yadmin:curseason_cancel",
+                     style="danger")]]
+            ),
+            message_id,
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data == "yadmin:curseason_cancel":
+        _clear_curseason_pending(context)
+        await _answer(query, "❌ لغو شد.")
+        await _render_curseason(context, chat_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data == "yadmin:curseason_clear":
+        db.set_setting("current_season", "")
+        db.set_setting("current_season_year", "")
+        await _answer(query, "🗑️ تنظیم فصل و سال پاک شد.")
+        await _render_curseason(context, chat_id, message_id)
         return YUNA_ADMIN_PANEL
 
     # --- متن دستی روزهای پخش فصل (فاز ۳ اصلاحیه) ---

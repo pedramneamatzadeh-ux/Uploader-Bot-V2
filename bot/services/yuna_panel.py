@@ -207,9 +207,18 @@ def home_keyboard(
             ib("📥 درخواست انیمه", callback_data="yuna:req", style="primary"),
             ib("🎲 یه انیمه انتخاب کن", callback_data="yuna:surprise", style="primary"),
         ],
-        # فاز ۳: بخش «انیمه‌های این فصل» (بالای پشتیبانی/پیام یونا می‌ماند)
-        [ib("📺 انیمه‌های این فصل", callback_data="yuna:season", style="primary")],
-        [ib("🔔 اعلان‌های من", callback_data="yuna:subs:0", style="primary")],
+        # فاز ۳/۴: «انیمه‌های این فصل» کنار «اعلان‌های من» (درخواست مالک؛
+        # راست‌به‌چپ: فصل سمت راست) — بالای پشتیبانی/پیام یونا می‌ماند
+        [
+            ib("🔔 اعلان‌های من", callback_data="yuna:subs:0", style="primary"),
+            ib("📺 انیمه‌های این فصل", callback_data="yuna:season", style="primary"),
+        ],
+        # فاز ۵: خانوادگی + بازی حدس کنار هم، آمار شخصی جدا
+        [
+            ib("🎮 بازی حدس", callback_data="yuna:game", style="primary"),
+            ib("👨‍👩‍👧 خانوادگی", callback_data="yuna:family:0", style="primary"),
+        ],
+        [ib("📊 آمار من", callback_data="yuna:stats", style="primary")],
     ]
     # فاز ۴: «ادامه بده هوشمند» — فقط وقتی قسمت بعدِ انیمهٔ درحال پخش هست
     if continue_label:
@@ -835,6 +844,60 @@ async def _render_history(
 # ---------------------------------------------------------------------------
 # فاز ۳: «📺 انیمه‌های این فصل» — عنوان‌های درحال پخش به تفکیک روز پخش
 # ---------------------------------------------------------------------------
+# فاز ۳ اصلاحیه/فاز ۵: فصل و سال جاری (تنظیم ادمین در هاب یونا)
+# token ⇒ (نام فارسی، نام انگلیسی، ایموجی پانویس، ایموجی سربرگ)
+SEASON_TOKENS = {
+    "winter": ("زمستان", "Winter", "☃️", "❄️"),
+    "spring": ("بهار", "Spring", "🍀", "🍀"),
+    "summer": ("تابستان", "Summer", "☀️", "☀️"),
+    "fall": ("پاییز", "Fall", "🍂", "🍂"),
+}
+_FA_DIGITS_TABLE = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+
+def _to_fa_digits(text: Any) -> str:
+    return str(text or "").translate(_FA_DIGITS_TABLE)
+
+
+def _current_season() -> Optional[Dict[str, str]]:
+    """فصل/سال جاریِ تنظیم‌شده توسط ادمین یا None (تنظیم نشده)."""
+    token = str(db.get_setting("current_season") or "").strip()
+    if token not in SEASON_TOKENS:
+        return None
+    fa, en, emoji, header_emoji = SEASON_TOKENS[token]
+    return {
+        "token": token,
+        "fa": fa,
+        "en": en,
+        "emoji": emoji,
+        "header_emoji": header_emoji,
+        "year": str(db.get_setting("current_season_year") or "").strip(),
+    }
+
+
+def _season_header(day_label: str) -> str:
+    """سربرگ صفحه روز: با فصل جاری «❄️ انیمه‌های دوشنبه | زمستان ۲۰۲۷»،
+    بدون آن همان متن قدیمی فاز ۳."""
+    cs = _current_season()
+    if not cs:
+        return f"📺 انیمه‌های {day_label} این فصل:"
+    text = f"{cs['header_emoji']} انیمه‌های {day_label} | {cs['fa']}"
+    if cs["year"]:
+        text += f" {_to_fa_digits(cs['year'])}"
+    return text
+
+
+def _season_footer() -> str:
+    """پانویس فصل زیر متن دستی روز: «☃️ Winter 2027» (خالی اگر تنظیم نیست)."""
+    cs = _current_season()
+    if not cs:
+        return ""
+    text = f"{cs['emoji']} {cs['en']}"
+    if cs["year"]:
+        text += f" {cs['year']}"
+    return text
+
+
 def season_days_keyboard() -> InlineKeyboardMarkup:
     """چیدمان روزها (درخواست مالک): فارسی از راست — شنبه سمت راست.
 
@@ -886,7 +949,7 @@ def season_day_text(
     context,
 ) -> str:
     lines = [
-        f"📺 انیمه‌های {day_label} این فصل:",
+        _season_header(day_label),
         "",
     ]
     if not rows_page:
@@ -992,10 +1055,16 @@ async def _render_season_day(
         return
     day_label = _season_day_label(day_idx)
     covered_total = len(db.get_ongoing_by_airing_day(day_value))
-    text = f"📺 انیمه‌های {day_label} این فصل:\n\n{note}"
+    # متن: سربرگ فصل + متن دستی ادمین + پانویس «☃️ Winter 2027» (با فاصله)
+    text_parts = [_season_header(day_label), "", note]
+    footer = _season_footer()
+    if footer:
+        text_parts += ["", footer]
+    text = "\n".join(text_parts)
+    # چیدمان (درخواست مالک): «📥 درخواست انیمه» سمت چپِ «همهٔ روزها» —
+    # در کیبورد تلگرام دکمهٔ اول چپ است، پس ترتیب کد: درخواست، همهٔ روزها
     keyboard = InlineKeyboardMarkup(
         [
-            [ib("📥 درخواست انیمه", callback_data="yuna:req", style="primary")],
             [
                 ib(
                     f"📺 انیمه‌هایی که پوشش می‌دیم ({covered_total})",
@@ -1003,7 +1072,10 @@ async def _render_season_day(
                     style="primary",
                 )
             ],
-            [ib("📺 همهٔ روزها", callback_data="yuna:season", style="primary")],
+            [
+                ib("📥 درخواست انیمه", callback_data="yuna:req", style="primary"),
+                ib("📺 همهٔ روزها", callback_data="yuna:season", style="primary"),
+            ],
         ]
         + _back_rows()
     )
@@ -1079,12 +1151,13 @@ async def _render_subs(
             lines.append(f"{base + offset + 1}. {_season_title_label(row)}")
         lines += ["", f"📄 صفحه {page + 1} از {total_pages} • {total} عنوان دنبال‌شده"]
 
+    # درخواست مالک: کلید کلی همیشه سبز می‌ماند (حتی خاموش)؛ حذف آبی است
     rows = [
         [
             ib(
                 "🔔 اعلان قسمت جدید: روشن ✅" if enabled else "🔕 اعلان قسمت جدید: خاموش",
                 callback_data=f"yuna:subs_toggle:{page}",
-                style="success" if enabled else "primary",
+                style="success",
             )
         ]
     ]
@@ -1100,13 +1173,145 @@ async def _render_subs(
                 ib(
                     "🗑️ حذف",
                     callback_data=f"yuna:subs_del:{page}:{ongoing_id}",
-                    style="danger",
+                    style="primary",
                 ),
             ]
         )
     rows += _nav_rows(page, total_pages, "yuna:subs")
     rows += _back_rows()
     await _show(update, context, "\n".join(lines), InlineKeyboardMarkup(rows))
+
+
+# ---------------------------------------------------------------------------
+# فاز ۵: بخش خانوادگی، بازی حدس انیمه، آمار شخصی
+# ---------------------------------------------------------------------------
+async def _render_family(update: Update, context, page: int = 0) -> None:
+    total = db.count_family_groups()
+    total_pages = max(1, (total + SEASON_PAGE_SIZE - 1) // SEASON_PAGE_SIZE)
+    page = min(max(0, page), total_pages - 1)
+    rows = db.list_family_groups(
+        limit=SEASON_PAGE_SIZE, offset=page * SEASON_PAGE_SIZE
+    )
+    lines = [
+        "👨‍👩‍👧 انیمه‌های خانوادگی",
+        "",
+        "این‌ها رو می‌تونی با خیال راحت با خانواده ببینی 🌿 یکی رو انتخاب کن:",
+        "",
+    ]
+    if not rows:
+        lines.append(
+            pick_text("family_empty", context)
+            or "👨‍👩‍👧 فعلاً انیمهٔ خانوادگی‌ای ثبت نشده 🌿"
+        )
+    else:
+        base = page * SEASON_PAGE_SIZE
+        for offset, row in enumerate(rows):
+            lines.append(
+                f"{base + offset + 1}. {_season_title_label(row)}"
+            )
+        lines += ["", f"📄 صفحه {page + 1} از {total_pages} • {total} عنوان"]
+    keyboard_rows = []
+    for row in rows:
+        keyboard_rows.append(
+            [
+                ib(
+                    _short_title(_season_title_label(row)),
+                    callback_data=f"yuna:family_open:{row.get('share_code')}",
+                    style="primary",
+                )
+            ]
+        )
+    keyboard_rows += _nav_rows(page, total_pages, "yuna:family")
+    keyboard_rows += _back_rows()
+    await _show(
+        update, context, "\n".join(lines), InlineKeyboardMarkup(keyboard_rows)
+    )
+
+
+async def _render_game(update: Update, context, user_id: int) -> None:
+    rnd = None
+    try:
+        rnd = db.get_game_round()
+    except Exception:  # noqa: BLE001
+        logger.debug("ساخت دور بازی ناموفق بود", exc_info=True)
+    if not rnd:
+        await _show(
+            update,
+            context,
+            "🎮 فعلاً خلاصه‌ای برای بازی نیست 🌿 یه سر دیگه بزن 🐾",
+            back_keyboard(),
+        )
+        return
+    summary = rnd["summary"]
+    options = rnd["options"]
+    answer_idx = options.index(rnd["answer"])
+    state = _state(context)
+    state["game"] = {
+        "options": options,
+        "answer_idx": answer_idx,
+        "anime_name": summary.get("anime_name") or "",
+        "season_num": summary.get("season_num") or "",
+        "part_num": summary.get("part_num") or "",
+        "picked": False,
+    }
+    _set_state(context, state)
+
+    summary_text = str(summary.get("summary_text") or "").strip()
+    if len(summary_text) > 700:
+        summary_text = summary_text[:697].rstrip() + "…"
+    template = (
+        pick_text("game_intro", context)
+        or "🎮 این خلاصه مال کدوم انیمه‌ست؟\n\n{summary}"
+    )
+    intro = template.replace("{summary}", summary_text)
+    stats = db.get_user_game_stats(user_id)
+    text = (
+        f"{intro}\n\n"
+        f"🏆 امتیاز: {stats['score']} • 🔥 زنجیره: {stats['streak']} "
+        f"(بهترین: {stats['best']})"
+    )
+    rows = [
+        [
+            ib(
+                _short_title(str(option), 42),
+                callback_data=f"yuna:game_pick:{idx}",
+                style="primary",
+            )
+        ]
+        for idx, option in enumerate(options)
+    ]
+    rows += _back_rows()
+    await _show(update, context, text, InlineKeyboardMarkup(rows))
+
+
+async def _render_stats(update: Update, context, user_id: int) -> None:
+    stats = db.get_user_stats(user_id)
+    game = db.get_user_game_stats(user_id)
+    lines = [
+        "📊 آمار من",
+        "",
+        f"📥 کل دانلودها: {stats['total_downloads']}",
+        f"🗓 این ماه: {stats['month_downloads']}",
+        f"📅 روزهای فعال: {stats['active_days']} روز",
+    ]
+    top = stats.get("top_anime")
+    if top:
+        season_line = (
+            f" — فصل {top['season_num']}" if top.get("season_num") else ""
+        )
+        lines.append(
+            f"🏆 پرتکرارترین انیمه: {top['anime_name']}{season_line}"
+            f" ({top['count']} دانلود)"
+        )
+    else:
+        lines.append("🏆 پرتکرارترین انیمه: — (هنوز دانلودی نداری)")
+    lines += [
+        f"⭐ علاقه‌مندی‌ها: {stats['favorites_count']}",
+        f"📥 درخواست‌های انیمه: {stats['requests_count']}",
+        "",
+        f"🎮 بازی حدس: امتیاز {game['score']} • بهترین زنجیره {game['best']}",
+    ]
+    await _show(update, context, "\n".join(lines), back_keyboard())
 
 
 async def _render_favorites(
@@ -2223,6 +2428,127 @@ async def handle_yuna_callback(
             candidate["quality"],
             str(candidate["next_episode"]),
         )
+        return
+
+    # --- فاز ۵: خانوادگی / بازی حدس / آمار شخصی ---
+    if data.startswith("yuna:family_open:"):
+        share_code = data.split(":", 2)[2] if data.count(":") >= 2 else ""
+        group = db.get_group_link(share_code) if share_code else None
+        if not group or (group.get("status") or "active") != "active":
+            await query.answer(
+                "❌ این انیمه دیگر در دسترس نیست.", show_alert=True
+            )
+            return
+        await query.answer()
+        await deliver_group_panel(update, context, share_code)
+        return
+
+    if data.startswith("yuna:family:"):
+        await query.answer()
+        try:
+            page = int(parts[2]) if len(parts) > 2 else 0
+        except ValueError:
+            page = 0
+        await _render_family(update, context, page)
+        return
+
+    if data == "yuna:game":
+        await query.answer()
+        await _render_game(update, context, user_id)
+        return
+
+    if data.startswith("yuna:game_pick:"):
+        state = _state(context)
+        game = state.get("game") or {}
+        options = game.get("options") or []
+        if not options or game.get("picked"):
+            await query.answer(
+                "🎮 یه دور تازه شروع کن 🌿", show_alert=True
+            )
+            await _render_game(update, context, user_id)
+            return
+        try:
+            picked_idx = int(parts[2]) if len(parts) > 2 else -1
+        except ValueError:
+            picked_idx = -1
+        answer_idx = int(game.get("answer_idx") or 0)
+        correct = picked_idx == answer_idx
+        game["picked"] = True
+        state["game"] = game
+        _set_state(context, state)
+        stats = db.record_game_result(user_id, correct)
+        answer_name = options[answer_idx] if 0 <= answer_idx < len(options) else "؟"
+        if correct:
+            head = pick_text("game_correct", context) or "آفرین! 🎉 درست گفتی 🐾"
+            lines = [
+                head,
+                f"🎬 جواب: «{answer_name}»",
+                "",
+                f"🏆 امتیاز: {stats['score']} • 🔥 زنجیره: {stats['streak']} "
+                f"(بهترین: {stats['best']})",
+            ]
+        else:
+            head = pick_text("game_wrong", context) or "اوه، نشد 😅"
+            chosen = (
+                options[picked_idx]
+                if 0 <= picked_idx < len(options)
+                else "؟"
+            )
+            lines = [
+                head,
+                f"تو گفتی: «{chosen}»",
+                f"جواب درست: «{answer_name}» 🎬",
+                "",
+                f"🏆 امتیاز: {stats['score']} • 🔥 زنجیره شکست! "
+                f"(بهترین: {stats['best']})",
+            ]
+        await query.answer("🎉 آفرین!" if correct else "😅 نشد این بار")
+        rows = [
+            [ib("🎮 یه دور دیگه", callback_data="yuna:game", style="primary")]
+        ]
+        if correct:
+            rows.append(
+                [ib("📺 باز کردن انیمه", callback_data="yuna:game_open",
+                    style="primary")]
+            )
+        rows += _back_rows()
+        await _show(
+            update, context, "\n".join(lines), InlineKeyboardMarkup(rows)
+        )
+        return
+
+    if data == "yuna:game_open":
+        state = _state(context)
+        game = state.get("game") or {}
+        if not game.get("anime_name"):
+            await query.answer(
+                "🎮 اول یه دور بازی کن 🌿", show_alert=True
+            )
+            return
+        await query.answer()
+        gtype = "سریالی"
+        for g in db.get_upload_groups(game["anime_name"]):
+            if (
+                (g.get("season_num") or "") == (game.get("season_num") or "")
+                and (g.get("part_num") or "") == (game.get("part_num") or "")
+            ):
+                gtype = g.get("anime_type") or gtype
+                break
+        await _open_group(
+            update,
+            context,
+            {
+                "anime_name": game["anime_name"],
+                "season_num": game.get("season_num") or "",
+                "part_num": game.get("part_num") or "",
+                "anime_type": gtype,
+            },
+        )
+        return
+
+    if data == "yuna:stats":
+        await query.answer()
+        await _render_stats(update, context, user_id)
         return
 
     if data.startswith("yuna:season_open:"):

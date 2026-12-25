@@ -356,6 +356,88 @@ class GroupLinkMixin:
             )
             return cursor.rowcount > 0
 
+    # ------------------------------------------------------------------
+    # فاز ۵: پرچم «خانوادگی» روی گروه (بخش خانوادگی پنل یونا)
+    # ------------------------------------------------------------------
+    def group_is_family_for(
+        self,
+        anime_name: str,
+        season_num: Optional[str] = None,
+        part_num: Optional[str] = None,
+        anime_type: Optional[str] = None,
+    ) -> bool:
+        """آیا این گروه «مناسب خانواده» علامت خورده؟ (فقط خواندن)."""
+        key = self._group_key(anime_name, season_num, part_num, anime_type)
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COALESCE(is_family, 0) AS is_family
+                FROM group_links
+                WHERE anime_name = ? AND season_num = ?
+                  AND part_num = ? AND anime_type = ?
+                ORDER BY id
+                LIMIT 1
+                """,
+                key,
+            ).fetchone()
+        return bool(row and row["is_family"])
+
+    def set_group_family(
+        self,
+        anime_name: str,
+        season_num: Optional[str] = None,
+        part_num: Optional[str] = None,
+        anime_type: Optional[str] = None,
+        family: bool = True,
+    ) -> bool:
+        """علامت‌زدن/برداشتن «خانوادگی» گروه (ردیف لینک فصل ساخته می‌شود)."""
+        info = self.get_or_create_group_link(
+            anime_name, season_num, part_num, anime_type
+        )
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE group_links
+                SET is_family = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE share_code = ?
+                """,
+                (1 if family else 0, info["share_code"]),
+            )
+            return cursor.rowcount > 0
+
+    def list_family_groups(
+        self, limit: int = 50, offset: int = 0
+    ) -> List[Dict[str, Any]]:
+        """گروه‌های خانوادگی فعال برای پنل کاربر (به ترتیب اسم)."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    id, anime_name,
+                    COALESCE(season_num, '') AS season_num,
+                    COALESCE(part_num, '') AS part_num,
+                    COALESCE(anime_type, '') AS anime_type,
+                    share_code,
+                    COALESCE(status, 'active') AS status
+                FROM group_links
+                WHERE COALESCE(is_family, 0) = 1
+                  AND COALESCE(status, 'active') = 'active'
+                ORDER BY anime_name COLLATE NOCASE ASC,
+                         season_num ASC, part_num ASC
+                LIMIT ? OFFSET ?
+                """,
+                (int(limit), int(offset)),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_family_groups(self) -> int:
+        with self.connect() as connection:
+            return connection.execute(
+                "SELECT COUNT(*) FROM group_links "
+                "WHERE COALESCE(is_family, 0) = 1 "
+                "AND COALESCE(status, 'active') = 'active'"
+            ).fetchone()[0]
+
     def count_group_links(self) -> int:
         with self.connect() as connection:
             return connection.execute(

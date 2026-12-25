@@ -1124,6 +1124,34 @@ async def _dispatch_management(
         return MANAGE_DETAIL
 
     # --- فاز ۱ اصلاحیه: «فقط پنل فصل تکی» (panel_split) — مدیریت دست‌نخورده ---
+    # --- فاز ۵: تاگل «خانوادگی» گروه (بخش خانوادگی پنل یونا) ---
+    if data.startswith("mg_family:"):
+        session_id = data.split(":", 1)[1]
+        link = db.get_upload_by_id(session_id)
+        if not link:
+            await query.answer("❌ لینک پیدا نشد.", show_alert=True)
+            return MANAGE_DETAIL
+        current = db.group_is_family_for(
+            link["anime_name"],
+            link.get("season_num"),
+            link.get("part_num"),
+            link.get("anime_type") or "",
+        )
+        db.set_group_family(
+            link["anime_name"],
+            link.get("season_num"),
+            link.get("part_num"),
+            link.get("anime_type") or "",
+            not current,
+        )
+        await query.answer(
+            "👨‍👩‍👧 گروه خانوادگی شد."
+            if not current
+            else "👨‍👩‍👧 علامت خانوادگی برداشته شد."
+        )
+        await show_link_detail(chat_id, context, session_id)
+        return MANAGE_DETAIL
+
     if data.startswith("mg_psplit_off:"):
         session_id = data.split(":", 1)[1]
         link = db.get_upload_by_id(session_id)
