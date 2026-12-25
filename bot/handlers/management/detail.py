@@ -154,9 +154,11 @@ async def show_link_detail(
     toggle_label = "🚫 غیرفعال کن" if is_active else "✅ فعال کن"
     toggle_style = "danger" if is_active else "success"
 
-    # فاز ۱: دکمهٔ تکی‌کردن بازه — فقط وقتی هر دو فهرست چندتایی‌اند
+    # فاز ۱: دکمهٔ تکی‌کردن بازه — فقط وقتی هر دو فهرست چندتایی‌اند.
+    # اصلاحیه: دکمهٔ دوم «فقط پنل فصل تکی» (panel_split)؛ مدیریت دست‌نخورده.
     _eps = parse_id_list(link.get("episode_range") or "", allow_zero=True) or []
     _msgs = parse_id_list(link.get("channel_msg_range") or "") or []
+    _can_split = len(_eps) > 1 and len(_msgs) > 1
     split_row = (
         [[
             ib(
@@ -165,9 +167,36 @@ async def show_link_detail(
                 style="primary",
             )
         ]]
-        if len(_eps) > 1 and len(_msgs) > 1
+        if _can_split
         else []
     )
+    try:
+        _panel_split_on = db.group_panel_split_for(
+            physical_name,
+            link.get("season_num"),
+            link.get("part_num"),
+            link.get("anime_type") or "",
+        )
+    except Exception:  # noqa: BLE001 — پرچم نباید جزئیات را بشکند
+        _panel_split_on = False
+    if _panel_split_on:
+        psplit_row = [[
+            ib(
+                "🗂️ پنل فصل تکی است ✅ — خاموش کن",
+                callback_data=f"mg_psplit_off:{session_id}",
+                style="primary",
+            )
+        ]]
+    elif _can_split:
+        psplit_row = [[
+            ib(
+                "🗂️ پنل فصل: فقط نمایش تکی",
+                callback_data=f"mg_psplit:{session_id}",
+                style="primary",
+            )
+        ]]
+    else:
+        psplit_row = []
 
     if is_cinema:
         keyboard = [
@@ -268,7 +297,8 @@ async def show_link_detail(
             ],
         ]
 
-    if split_row:
+    _extra_rows = [row for row in (split_row, psplit_row) if row]
+    if _extra_rows:
         # درج بعد از ردیف «ویرایش کیفیت/محدوده» (جای ثابت در هر دو چیدمان)
         for _i, _row in enumerate(keyboard):
             if any(
@@ -277,7 +307,8 @@ async def show_link_detail(
                 )
                 for b in _row
             ):
-                keyboard.insert(_i + 1, split_row[0])
+                for _off, _row2 in enumerate(_extra_rows):
+                    keyboard.insert(_i + 1 + _off, _row2[0])
                 break
 
     manage = _manage(context)

@@ -74,7 +74,8 @@ class GroupLinkMixin:
         with self.connect() as connection:
             row = connection.execute(
                 """
-                SELECT share_code, status
+                SELECT share_code, status,
+                       COALESCE(panel_split, 0) AS panel_split
                 FROM group_links
                 WHERE anime_name = ?
                   AND season_num = ?
@@ -90,6 +91,7 @@ class GroupLinkMixin:
                 return {
                     "share_code": row["share_code"],
                     "status": row["status"],
+                    "panel_split": bool(row["panel_split"]),
                     "created": False,
                 }
 
@@ -100,6 +102,7 @@ class GroupLinkMixin:
                 return {
                     "share_code": adopted["share_code"],
                     "status": adopted["status"],
+                    "panel_split": bool(adopted.get("panel_split")),
                     "created": False,
                 }
 
@@ -120,11 +123,14 @@ class GroupLinkMixin:
                     return {
                         "share_code": code,
                         "status": "active",
+                        "panel_split": False,
                         "created": True,
                     }
                 except sqlite3.IntegrityError:
                     exists = connection.execute(
-                        "SELECT share_code FROM group_links "
+                        "SELECT share_code, "
+                        "COALESCE(panel_split, 0) AS panel_split "
+                        "FROM group_links "
                         "WHERE anime_name = ? AND season_num = ? "
                         "AND part_num = ? AND anime_type = ?",
                         key,
@@ -133,6 +139,7 @@ class GroupLinkMixin:
                         return {
                             "share_code": exists["share_code"],
                             "status": "active",
+                            "panel_split": bool(exists["panel_split"]),
                             "created": False,
                         }
                     continue
@@ -166,7 +173,8 @@ class GroupLinkMixin:
         """
         rows = connection.execute(
             """
-            SELECT id, share_code, status, season_num, part_num, anime_type
+            SELECT id, share_code, status, season_num, part_num, anime_type,
+                   COALESCE(panel_split, 0) AS panel_split
             FROM group_links
             WHERE anime_name = ?
               AND season_num = ?
@@ -200,7 +208,11 @@ class GroupLinkMixin:
             "R53: لینک فصل %s با کلید به‌روز (فصل/پارت) هم‌گام شد.",
             target["share_code"],
         )
-        return {"share_code": target["share_code"], "status": target["status"]}
+        return {
+            "share_code": target["share_code"],
+            "status": target["status"],
+            "panel_split": bool(target["panel_split"]),
+        }
 
     def rekey_group_links(
         self,
@@ -270,7 +282,8 @@ class GroupLinkMixin:
                     part_num,
                     anime_type,
                     share_code,
-                    status
+                    status,
+                    COALESCE(panel_split, 0) AS panel_split
                 FROM group_links
                 WHERE share_code = ?
                 """,
@@ -288,6 +301,58 @@ class GroupLinkMixin:
                 WHERE share_code = ?
                 """,
                 ("active" if active else "inactive", (share_code or "").strip()),
+            )
+            return cursor.rowcount > 0
+
+    def group_panel_split_for(
+        self,
+        anime_name: str,
+        season_num: Optional[str] = None,
+        part_num: Optional[str] = None,
+        anime_type: Optional[str] = None,
+    ) -> bool:
+        """فاز ۱ اصلاحیه: آیا پنل فصل این گروه «فقط نمایشی تکی» است؟
+        بدون ساختن ردیف (فقط خواندن) — نبود ردیف یعنی خاموش."""
+        key = self._group_key(anime_name, season_num, part_num, anime_type)
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COALESCE(panel_split, 0) AS panel_split
+                FROM group_links
+                WHERE anime_name = ? AND season_num = ?
+                  AND part_num = ? AND anime_type = ?
+                ORDER BY id
+                LIMIT 1
+                """,
+                key,
+            ).fetchone()
+        return bool(row and row["panel_split"])
+
+    def set_group_panel_split(
+        self,
+        anime_name: str,
+        season_num: Optional[str] = None,
+        part_num: Optional[str] = None,
+        anime_type: Optional[str] = None,
+        split: bool = True,
+    ) -> bool:
+        """فاز ۱ اصلاحیه: روشن/خاموش‌کردن تکی‌بودن **نمایشی** پنل فصل.
+
+        فقط پرچم `panel_split` روی ردیف لینک فصل عوض می‌شود؛ رکوردهای
+        uploads (مدیریت فایل) دست نمی‌خورند. ردیف گروه اگر نبود ساخته
+        می‌شود تا پرچم جایی برای نشستن داشته باشد (کد لینک فصل همان
+        قبلی می‌ماند)."""
+        info = self.get_or_create_group_link(
+            anime_name, season_num, part_num, anime_type
+        )
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE group_links
+                SET panel_split = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE share_code = ?
+                """,
+                (1 if split else 0, info["share_code"]),
             )
             return cursor.rowcount > 0
 

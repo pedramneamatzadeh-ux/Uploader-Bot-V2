@@ -1113,9 +1113,8 @@ async def _dispatch_management(
                             style="success",
                         ),
                         ib(
-                            "❌ انصراف",
+                            "◀️ بازگشت",
                             callback_data=f"view_link:{session_id}",
-                            style="danger",
                         ),
                     ]
                 ]
@@ -1123,6 +1122,196 @@ async def _dispatch_management(
         )
         await query.answer()
         return MANAGE_DETAIL
+
+    # --- فاز ۱ اصلاحیه: «فقط پنل فصل تکی» (panel_split) — مدیریت دست‌نخورده ---
+    if data.startswith("mg_psplit_off:"):
+        session_id = data.split(":", 1)[1]
+        link = db.get_upload_by_id(session_id)
+        if not link:
+            await query.answer("❌ لینک پیدا نشد.", show_alert=True)
+            return MANAGE_DETAIL
+        db.set_group_panel_split(
+            link["anime_name"], link.get("season_num"),
+            link.get("part_num"), link.get("anime_type") or "", False,
+        )
+        await query.answer("🗂️ پنل فصل به حالت بازه‌ای برگشت.")
+        await show_link_detail(chat_id, context, session_id)
+        return MANAGE_DETAIL
+
+    if data.startswith("mg_psplit_confirm:"):
+        session_id = data.split(":", 1)[1]
+        link = db.get_upload_by_id(session_id)
+        if not link:
+            await query.answer("❌ لینک پیدا نشد.", show_alert=True)
+            return MANAGE_DETAIL
+        db.set_group_panel_split(
+            link["anime_name"], link.get("season_num"),
+            link.get("part_num"), link.get("anime_type") or "", True,
+        )
+        await query.answer("🗂️ پنل فصل حالا دونه‌دونه (تکی) نشان داده می‌شود.")
+        await show_link_detail(chat_id, context, session_id)
+        return MANAGE_DETAIL
+
+    if data.startswith("mg_psplit:"):
+        session_id = data.split(":", 1)[1]
+        link = db.get_upload_by_id(session_id)
+        if not link:
+            await query.answer("❌ لینک پیدا نشد.", show_alert=True)
+            return MANAGE_DETAIL
+        await query.edit_message_text(
+            "🗂️ پنل فصل: فقط نمایش تکی\n\n"
+            f"🎬 {link['anime_name']} | {format_quality(link['quality'])}\n"
+            f"📺 قسمت‌ها: {link['episode_range']}\n"
+            f"🔢 پیام‌ها: {link['channel_msg_range']}\n\n"
+            "با این کار فقط **پنل لینک فصلِ کاربر** دونه‌دونه می‌شود "
+            "(هر قسمت یک دکمه و هر دکمه فقط فایل همان قسمت).\n"
+            "مدیریت فایل و لینک‌های فعلی همان بازه‌ای می‌مانند.\n"
+            "🔗 لینک فصل تغییری نمی‌کند.",
+            reply_markup=InlineKeyboardMarkup(
+                [
+                    [
+                        ib(
+                            "✅ بله، پنل را تکی کن",
+                            callback_data=f"mg_psplit_confirm:{session_id}",
+                            style="success",
+                        ),
+                        ib(
+                            "◀️ بازگشت",
+                            callback_data=f"view_link:{session_id}",
+                        ),
+                    ]
+                ]
+            ),
+        )
+        await query.answer()
+        return MANAGE_DETAIL
+
+    # --- فاز ۱ اصلاحیه: تکی‌کردن همهٔ کیفیت‌های صفحهٔ فعلی (مثلاً ۴۸۰+۷۲۰+۱۰۸۰) ---
+    if data == "mg_split_group_confirm":
+        rows = list(manage.get("l4") or [])
+        total_links = 0
+        done = 0
+        for row in rows:
+            res = db.split_upload_range(row.get("session_id") or "", apply=True)
+            if res["ok"]:
+                done += 1
+                total_links += res["count"]
+        if not done or not rows:
+            await query.answer(
+                "❌ هیچ بازه‌ای تکی نشد (تعداد قسمت‌ها با پیام‌ها برابر نیست).",
+                show_alert=True,
+            )
+            await show_quality_list(chat_id, context)
+            return MANAGE_QUALITIES
+
+        toast = f"✂️ {done} کیفیت تکی شد: {total_links} لینک تک‌قسمتی ساخته شد."
+        ref = db.get_upload_by_id(rows[0].get("session_id") or "") or {}
+        m_name = manage.get("name") or ref.get("anime_name") or ""
+        m_season = manage.get("season")
+        if m_season is None:
+            m_season = ref.get("season_num") or ""
+        m_part = manage.get("part")
+        if m_part is None:
+            m_part = ref.get("part_num") or ""
+        gtype = ref.get("anime_type") or ""
+
+        if gtype == "سینمایی":
+            manage["l4"] = db.get_group_links(
+                m_name, m_season, m_part,
+                episode_range=None, anime_type=gtype,
+            )
+            manage["level"] = 4
+            context.user_data["manage"] = manage
+            await query.answer(toast)
+            await show_quality_list(chat_id, context)
+            return MANAGE_QUALITIES
+
+        entries = db.get_episode_entries(
+            m_name, m_season, m_part, anime_type=gtype
+        )
+        entries.sort(key=_episode_sort_key)
+        manage["l3"] = entries
+        manage["level"] = 3
+        manage["ep_page"] = 0
+        manage.pop("episode", None)
+        manage.pop("l4", None)
+        context.user_data["manage"] = manage
+        await query.answer(toast)
+        await show_episode_list(chat_id, context)
+        return MANAGE_EPISODES
+
+    if data == "mg_split_group":
+        rows = list(manage.get("l4") or [])
+        back_kb = InlineKeyboardMarkup(
+            [[ib("◀️ بازگشت", callback_data="mg_back")]]
+        )
+        previews = []
+        has_mismatch = False
+        has_ok = False
+        for row in rows:
+            res = db.split_upload_range(row.get("session_id") or "")
+            previews.append((row, res))
+            if res["reason"] == "mismatch":
+                has_mismatch = True
+            elif res["ok"]:
+                has_ok = True
+
+        lines = []
+        for row, res in previews:
+            label = format_quality(row.get("quality") or "نامشخص")
+            if res["ok"]:
+                lines.append(
+                    f"• {label}: قسمت‌های {row.get('episode_range')} "
+                    f"← {res['count']} لینک تکی"
+                )
+            elif res["reason"] == "mismatch":
+                lines.append(
+                    f"• {label}: ❌ قسمت‌ها {len(res['episodes'])} و "
+                    f"پیام‌ها {len(res['messages'])} — برابر نیستند"
+                )
+            else:
+                lines.append(f"• {label}: تکی است (بازه ندارد)")
+
+        if has_mismatch:
+            await query.edit_message_text(
+                "✂️ تکی‌کردن همهٔ کیفیت‌ها ممکن نیست:\n\n"
+                + "\n".join(lines)
+                + "\n\nاول تعداد قسمت‌ها و پیام‌ها را در کیفیت مشکل‌دار "
+                "یکسان کن، بعد دوباره تلاش کن. هیچ تغییری نکرد.",
+                reply_markup=back_kb,
+            )
+            await query.answer()
+            return MANAGE_QUALITIES
+
+        if not has_ok:
+            await query.answer(
+                "❌ در این صفحه بازهٔ چندتایی برای تکی‌کردن نیست.",
+                show_alert=True,
+            )
+            return MANAGE_QUALITIES
+
+        await query.edit_message_text(
+            "✂️ تکی‌کردن بازهٔ همهٔ کیفیت‌ها\n\n"
+            + "\n".join(lines)
+            + "\n\n⚠️ لینک تکی فعلی هر کیفیت بعد از تکی‌شدن فقط قسمت اول "
+            "را می‌دهد.\n"
+            "🔗 لینک فصل تغییری نمی‌کند و پنل فصل هم دونه‌دونه می‌شود.\n"
+            "📥 دانلودها و گزارش‌های هر لینک روی قسمت اولش می‌ماند.",
+            reply_markup=InlineKeyboardMarkup(
+                [
+                    [
+                        ib(
+                            "✅ بله، همه را تکی کن",
+                            callback_data="mg_split_group_confirm",
+                            style="success",
+                        ),
+                        ib("◀️ بازگشت", callback_data="mg_back"),
+                    ]
+                ]
+            ),
+        )
+        await query.answer()
+        return MANAGE_QUALITIES
 
     if data.startswith("add_quality:"):
         # P17 — دکمه از صفحه‌ی جزئیات به لیست کیفیت‌ها منتقل شد؛

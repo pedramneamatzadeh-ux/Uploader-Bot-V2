@@ -16,7 +16,7 @@ import random
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from telegram import InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
@@ -987,6 +987,127 @@ def _proactive_sticker_category() -> Optional[str]:
     return "sleepy" if hour >= 23 or hour < 5 else None
 
 
+# فاز ۲: سهم پیام‌های گاه‌به‌گاهِ «پیشنهاد پست ویژه» از کل گاه‌به‌گاه‌ها
+# (فقط وقتی پک فعالِ ندیده‌شده برای کاربر هست).
+FEATURED_PROACTIVE_PROBABILITY = 0.4
+
+
+def _featured_tip_payload(pack, context) -> Optional[tuple]:
+    """(متن، کیبورد) پیام پیشنهاد پست ویژه — پارت اول + دکمهٔ «خوندم»."""
+    try:
+        parts = db.get_featured_parts(int(pack["id"]))
+    except Exception:  # noqa: BLE001 — گاه‌به‌گاه نباید بشکند
+        logger.debug("خواندن پارت‌های پست ویژه ناموفق بود", exc_info=True)
+        return None
+    if not parts:
+        return None
+    first = parts[0]
+    intro = pick_text("featured_intro", context) or "یه پست قشنگ برات آوردم 📨"
+    lines = [
+        intro,
+        "",
+        f"📨 {pack.get('title') or 'پست ویژه'}",
+    ]
+    if pack.get("category"):
+        lines.append(f"🏷 {pack['category']}")
+    lines.append(f"🔗 پارت اول: {first.get('title') or 'پست'}")
+    if len(parts) > 1:
+        lines.append(f"📚 این پست {len(parts)} پارت دارد.")
+    markup = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "📖 دیدن پارت اول", url=str(first.get("url") or "")
+                )
+            ],
+            [
+                ib(
+                    "✅ خوندم، برگردم",
+                    callback_data=f"feat_read:{pack['id']}:1",
+                    style="primary",
+                )
+            ],
+        ]
+    )
+    return "\n".join(lines), markup
+
+
+async def handle_featured_callback(update, context) -> None:
+    """فاز ۲: زنجیرهٔ «✅ خوندم» پست ویژه.
+
+    هر کلیک یعنی پارتِ نشان‌داده‌شده خوانده شده؛ متن عوض می‌شود و
+    دکمهٔ پارت بعد (لینک) می‌آید تا پارت آخر که فقط تشکر می‌ماند و
+    دکمه‌ها برداشته می‌شوند. پک تک‌پارتی مستقیم به تشکر می‌رسد."""
+    query = update.callback_query
+    if not query or not query.data or not query.data.startswith("feat_read:"):
+        return None
+    try:
+        _, raw_id, raw_idx = query.data.split(":", 2)
+        pack_id = int(raw_id)
+        viewed = int(raw_idx)
+    except ValueError:
+        await query.answer("❌ این دکمه منقضی شده است.", show_alert=True)
+        return None
+
+    try:
+        pack = db.get_featured_pack(pack_id)
+        parts = db.get_featured_parts(pack_id) if pack else []
+    except Exception:  # noqa: BLE001
+        logger.debug("خواندن پک پست ویژه ناموفق بود", exc_info=True)
+        pack, parts = None, []
+    if not pack or not parts:
+        await query.answer("❌ این پست دیگر در دسترس نیست.", show_alert=True)
+        return None
+
+    if viewed >= len(parts):
+        text = (
+            pick_text("featured_done", context)
+            or "آفرین که خوندیش! 🌿"
+        )
+        markup = InlineKeyboardMarkup([])
+    else:
+        nxt = parts[viewed]
+        more = (
+            pick_text("featured_more", context)
+            or "این پست پارت‌های دیگه هم داره 📚"
+        )
+        lines = [
+            more,
+            "",
+            f"📨 {pack.get('title') or 'پست ویژه'}",
+            f"🔗 پارت بعدی: {nxt.get('title') or 'پارت بعدی'}",
+            f"📚 پارت {viewed + 1} از {len(parts)}",
+        ]
+        text = "\n".join(lines)
+        markup = InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton(
+                        "📖 ادامه را بخوان",
+                        url=str(nxt.get("url") or ""),
+                    )
+                ],
+                [
+                    ib(
+                        "✅ خوندم، برگردم",
+                        callback_data=f"feat_read:{pack_id}:{viewed + 1}",
+                        style="primary",
+                    )
+                ],
+            ]
+        )
+
+    try:
+        await query.edit_message_text(text, reply_markup=markup)
+    except TelegramError:
+        logger.debug("ویرایش پیام پست ویژه ناموفق بود", exc_info=True)
+    try:
+        await query.answer()
+    except TelegramError:
+        pass
+    return None
+
+
 async def send_yuna_tip(
     bot,
     user_id: int,
@@ -999,7 +1120,50 @@ async def send_yuna_tip(
     (پیش‌فرض ۵۰٪) قبل از متن فرستاده می‌شود — استیکر فعلاً فقط همین‌جاست.
     کاربری که ربات را بلاک کرده باشد برایش 🔕 ثبت می‌شود تا از چرخه
     کنار برود. record=False برای «ارسال آزمایشی» پنل تنظیمات است.
-    """
+
+    فاز ۲: گاهی (FEATURED_PROACTIVE_PROBABILITY) به‌جای متن چرخان،
+    «پیشنهاد پست ویژه» می‌رود (پک فعالی که کاربر ندیده) و در لاگ با
+    kind='featured' و ref_id پک ثبت می‌شود تا تکراری نفرستد."""
+    settings = proactive_settings()
+    sticker_probability = settings["sticker_percent"] / 100
+
+    pack = None
+    try:
+        pack = db.pick_featured_pack_for_user(user_id)
+    except Exception:  # noqa: BLE001 — نبود پک نباید گاه‌به‌گاه را بشکند
+        logger.debug("انتخاب پک پست ویژه ناموفق بود", exc_info=True)
+    if pack and random.random() < FEATURED_PROACTIVE_PROBABILITY:
+        payload = _featured_tip_payload(pack, context)
+        if payload:
+            await maybe_send_yuna_sticker(
+                bot, user_id, _proactive_sticker_category(),
+                probability=sticker_probability,
+            )
+            text, markup = payload
+            try:
+                await bot.send_message(user_id, text, reply_markup=markup)
+            except Forbidden:
+                try:
+                    db.set_yuna_proactive(user_id, False)
+                except Exception:  # noqa: BLE001
+                    pass
+                return False
+            except TelegramError:
+                logger.debug(
+                    "ارسال پیشنهاد پست ویژه به %s ناموفق بود", user_id
+                )
+                return False
+            if record:
+                try:
+                    db.record_yuna_proactive(
+                        user_id, "featured", ref_id=str(pack["id"])
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.warning(
+                        "ثبت لاگ پست ویژه ناموفق بود", exc_info=True
+                    )
+            return True
+
     text = pick_text("tips", context) or "🌿 راستی، اگه اسمم رو بنویسی پنل مخصوصت باز می‌شه!"
     # استیکر فقط در پیام گاه‌به‌گاه (تصمیم مالک): شب‌ها خواب‌آلود، بقیه‌ی
     # وقت‌ها تصادفی از همه‌ی دسته‌ها؛ با درصد تنظیم‌شده در پنل مالک.
@@ -1007,7 +1171,7 @@ async def send_yuna_tip(
         bot,
         user_id,
         _proactive_sticker_category(),
-        probability=proactive_settings()["sticker_percent"] / 100,
+        probability=sticker_probability,
     )
     try:
         await bot.send_message(user_id, text, reply_markup=_open_panel_markup())
