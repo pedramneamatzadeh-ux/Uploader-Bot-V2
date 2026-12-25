@@ -54,7 +54,7 @@ from ...utils import (
     validate_episode_input,
 )
 
-from .common import _group_label, _manage, _recalc_manage_group
+from .common import _episode_sort_key, _group_label, _manage, _recalc_manage_group
 from .detail import show_link_detail
 from .extras import jump_to_extra_hit
 from .groups import show_group_list
@@ -265,6 +265,187 @@ async def handle_edit_input(
         context.user_data["manage"] = manage
         await update.message.reply_text("🔗 پیش‌نمایش آماده است؛ روی پیام پنل تأیید کن.")
         return more_state(manage)
+
+    # --- ۱.۲۵: تغییر فصل/پارتِ کل گروه (تنظیمات بیشتر) ---
+    if context.user_data.get("group_season_waiting"):
+        if text.lower() == "/cancel":
+            context.user_data.pop("group_season_waiting", None)
+            await update.message.reply_text("❌ تغییر فصل لغو شد.")
+            await show_more_settings(chat_id, context)
+            return more_state(manage)
+
+        name, old_season, old_part, group_type, is_cinema = more_group(manage)
+        if not name:
+            context.user_data.pop("group_season_waiting", None)
+            await update.message.reply_text("❌ ابتدا یک فصل/پارت را انتخاب کن.")
+            await show_link_list(chat_id, context, manage.get("page", 0))
+            return MANAGE_LIST
+
+        new_season = normalize_digits(text).strip()
+        if is_cinema and new_season in ("ندارد", "ندارد ➖", "خالی", "-"):
+            new_season = ""
+        if not new_season:
+            await update.message.reply_text(
+                "❌ فصل جدید را وارد کن (مثلاً: 2) یا «◀️ بازگشت» را بزن."
+            )
+            return MANAGE_EDIT
+        if len(new_season) > 20:
+            await update.message.reply_text("❌ فصل خیلی طولانی است؛ دوباره وارد کن.")
+            return MANAGE_EDIT
+        if new_season == (old_season or ""):
+            await update.message.reply_text(
+                "این همان فصل فعلی است؛ مقدار دیگری وارد کن یا «◀️ بازگشت» را بزن."
+            )
+            return MANAGE_EDIT
+
+        res = db.rename_group_season_part(
+            name, old_season, old_part, new_season=new_season
+        )
+        context.user_data.pop("group_season_waiting", None)
+        if not res["ok"]:
+            await update.message.reply_text("❌ تغییر فصل انجام نشد.")
+            await show_more_settings(chat_id, context)
+            return more_state(manage)
+
+        manage["season"] = res["season_num"]
+        if is_cinema:
+            manage["l4"] = db.get_group_links(
+                name,
+                res["season_num"],
+                old_part,
+                episode_range=None,
+                anime_type=group_type,
+            )
+        else:
+            entries = db.get_episode_entries(
+                name, res["season_num"], old_part, anime_type=group_type
+            )
+            entries.sort(key=_episode_sort_key)
+            manage["l3"] = entries
+            manage["ep_page"] = 0
+        context.user_data["manage"] = manage
+        await update.message.reply_text(
+            f"✅ فصل به «{res['season_num'] or 'ندارد'}» تغییر یافت — "
+            f"{res['uploads']} لینک جابه‌جا شد.\n🔗 لینک فصل ثابت ماند."
+        )
+        await show_more_settings(chat_id, context)
+        return more_state(manage)
+
+    if context.user_data.get("group_part_waiting"):
+        if text.lower() == "/cancel":
+            context.user_data.pop("group_part_waiting", None)
+            await update.message.reply_text("❌ تغییر پارت لغو شد.")
+            await show_more_settings(chat_id, context)
+            return more_state(manage)
+
+        name, old_season, old_part, group_type, is_cinema = more_group(manage)
+        if not name or is_cinema:
+            context.user_data.pop("group_part_waiting", None)
+            await update.message.reply_text("❌ تغییر پارت فقط برای فصل‌هاست.")
+            await show_more_settings(chat_id, context)
+            return more_state(manage)
+
+        new_part = normalize_optional_text(normalize_digits(text))
+        if len(new_part) > 20:
+            await update.message.reply_text("❌ پارت خیلی طولانی است؛ دوباره وارد کن.")
+            return MANAGE_EDIT
+        if new_part == (old_part or ""):
+            await update.message.reply_text(
+                "این همان پارت فعلی است؛ مقدار دیگری وارد کن یا «◀️ بازگشت» را بزن."
+            )
+            return MANAGE_EDIT
+
+        res = db.rename_group_season_part(
+            name, old_season, old_part, new_part=new_part
+        )
+        context.user_data.pop("group_part_waiting", None)
+        if not res["ok"]:
+            await update.message.reply_text("❌ تغییر پارت انجام نشد.")
+            await show_more_settings(chat_id, context)
+            return more_state(manage)
+
+        manage["part"] = res["part_num"]
+        entries = db.get_episode_entries(
+            name, old_season, res["part_num"], anime_type=group_type
+        )
+        entries.sort(key=_episode_sort_key)
+        manage["l3"] = entries
+        manage["ep_page"] = 0
+        context.user_data["manage"] = manage
+        await update.message.reply_text(
+            f"✅ پارت به «{res['part_num'] or 'ندارد'}» تغییر یافت — "
+            f"{res['uploads']} لینک جابه‌جا شد.\n🔗 لینک فصل ثابت ماند."
+        )
+        await show_more_settings(chat_id, context)
+        return more_state(manage)
+
+    # --- ۱.۲۵: ویرایش قسمت‌های بازهٔ انتخاب‌شده روی همهٔ کیفیت‌ها ---
+    if context.user_data.get("group_episode_waiting"):
+        if text.lower() == "/cancel":
+            context.user_data.pop("group_episode_waiting", None)
+            await update.message.reply_text("❌ ویرایش قسمت‌ها لغو شد.")
+            await show_more_settings(chat_id, context)
+            return more_state(manage)
+
+        rows = list(manage.get("l4") or [])
+        if not rows:
+            context.user_data.pop("group_episode_waiting", None)
+            await update.message.reply_text("❌ ابتدا یک قسمت را انتخاب کن.")
+            await show_link_list(chat_id, context, manage.get("page", 0))
+            return MANAGE_LIST
+
+        valid, error = validate_episode_input(text)
+        free_episode = None
+        if not valid:
+            # R54: مثل ویرایش قسمتِ لینک‌های فرعی — کد غیرعددی مجاز است
+            ref = db.get_upload_by_id(rows[0].get("session_id") or "") or {}
+            if is_other_season_name(ref.get("season_num") or ""):
+                from ..upload.common import is_valid_free_number
+
+                free = " ".join(normalize_digits(text).split()).replace("٫", ".")
+                if is_valid_free_number(free):
+                    valid, error = True, ""
+                    free_episode = free
+        if not valid:
+            await update.message.reply_text(
+                f"❌ {error}\nدوباره وارد کن یا دکمهٔ «◀️ بازگشت» را بزن."
+            )
+            return MANAGE_EDIT
+
+        normalized = (
+            free_episode
+            if free_episode is not None
+            else normalize_id_list_text(text)
+        )
+        name, season, part, group_type, _is_cinema = more_group(manage)
+        changed = 0
+        for row in rows:
+            if db.update_upload(
+                row.get("session_id") or "", "episode_range", normalized
+            ):
+                changed += 1
+        context.user_data.pop("group_episode_waiting", None)
+        if not changed:
+            await update.message.reply_text("❌ ویرایش قسمت‌ها انجام نشد.")
+            await show_more_settings(chat_id, context)
+            return more_state(manage)
+
+        manage["episode"] = normalized
+        manage["l4"] = db.get_group_links(
+            name, season, part, episode_range=normalized, anime_type=group_type
+        )
+        entries = db.get_episode_entries(
+            name, season, part, anime_type=group_type
+        )
+        entries.sort(key=_episode_sort_key)
+        manage["l3"] = entries
+        manage["ep_page"] = 0
+        context.user_data["manage"] = manage
+        await update.message.reply_text(
+            f"✅ قسمت‌ها به «{normalized}» تغییر یافت — {changed} لینک"
+        )
+        await show_quality_list(chat_id, context)
+        return MANAGE_QUALITIES
 
     # --- تغییر نام انیمه (ظاهری/واقعی) — مرحله ۵ج ---
     rename_mode = context.user_data.get("rename_waiting")

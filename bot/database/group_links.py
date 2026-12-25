@@ -304,6 +304,170 @@ class GroupLinkMixin:
             )
             return cursor.rowcount > 0
 
+    def rename_group_season_part(
+        self,
+        anime_name: str,
+        old_season: Optional[str],
+        old_part: Optional[str],
+        new_season: Optional[str] = None,
+        new_part: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """۱.۲۵: تغییر فصل/پارتِ کل گروه (همه لینک‌ها + کلیدهای وابسته).
+
+        لینک‌های `uploads` با کلید قدیمی به کلید تازه منتقل می‌شوند و
+        ردیف‌های وابسته به کلید گروه هم جابه‌جا می‌شوند تا چیزی گم
+        نشود: ردیف `group_links` (کد لینک فصل ثابت می‌ماند؛ اگر کلید
+        مقصد از قبل ردیف داشت، پرچم‌های خانوادگی/پنل‌تکی با OR به آن
+        منتقل و ردیف قدیمی حذف می‌شود)، نام ظاهری فصل، خلاصهٔ فصل،
+        اسم‌های جستجوی گروهی و ردیف‌های درحال‌پخشِ هم‌کلید.
+
+        خروجی: {ok, reason: ''|'same'|'not_found', uploads,
+        season_num, part_num} — مقادیر خروجی کلید تازه‌اند.
+        """
+        old_s = (old_season or "").strip()
+        old_p = (old_part or "").strip()
+        new_s = old_s if new_season is None else str(new_season).strip()
+        new_p = old_p if new_part is None else str(new_part).strip()
+        if old_s == "ندارد":
+            old_s = ""
+        if old_p == "ندارد":
+            old_p = ""
+        if new_p == "ندارد":
+            new_p = ""
+        base = {
+            "season_num": new_s,
+            "part_num": new_p,
+            "uploads": 0,
+        }
+        if (new_s, new_p) == (old_s, old_p):
+            return {**base, "ok": False, "reason": "same"}
+
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE uploads
+                SET season_num = ?, part_num = ?
+                WHERE
+                    anime_name = ?
+                    AND COALESCE(season_num, '') = ?
+                    AND COALESCE(part_num, '') = ?
+                """,
+                (new_s, new_p, anime_name, old_s, old_p),
+            )
+            count = cursor.rowcount
+            if not count:
+                return {**base, "ok": False, "reason": "not_found"}
+
+            # ردیف لینک فصل: کلیدش منتقل شود، کد اشتراک ثابت بماند
+            old_rows = connection.execute(
+                """
+                SELECT * FROM group_links
+                WHERE anime_name = ? AND season_num = ? AND part_num = ?
+                """,
+                (anime_name, old_s, old_p),
+            ).fetchall()
+            for row in old_rows:
+                target = connection.execute(
+                    """
+                    SELECT id FROM group_links
+                    WHERE anime_name = ? AND season_num = ?
+                      AND part_num = ? AND anime_type = ?
+                    ORDER BY id LIMIT 1
+                    """,
+                    (anime_name, new_s, new_p, row["anime_type"]),
+                ).fetchone()
+                if target and target["id"] != row["id"]:
+                    connection.execute(
+                        """
+                        UPDATE group_links
+                        SET is_family = MAX(COALESCE(is_family, 0), ?),
+                            panel_split = MAX(COALESCE(panel_split, 0), ?),
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        """,
+                        (
+                            int(row["is_family"] or 0),
+                            int(row["panel_split"] or 0),
+                            target["id"],
+                        ),
+                    )
+                    connection.execute(
+                        "DELETE FROM group_links WHERE id = ?", (row["id"],)
+                    )
+                elif not target:
+                    connection.execute(
+                        """
+                        UPDATE group_links
+                        SET season_num = ?, part_num = ?,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        """,
+                        (new_s, new_p, row["id"]),
+                    )
+
+            # نام ظاهری فصل و خلاصهٔ فصل (کلید یکتای نام+فصل+پارت)
+            for table in ("anime_display_names", "season_summaries"):
+                has_target = connection.execute(
+                    f"""
+                    SELECT 1 FROM {table}
+                    WHERE anime_name = ? AND season_num = ? AND part_num = ?
+                    LIMIT 1
+                    """,
+                    (anime_name, new_s, new_p),
+                ).fetchone()
+                if has_target:
+                    connection.execute(
+                        f"""
+                        DELETE FROM {table}
+                        WHERE anime_name = ? AND season_num = ?
+                          AND part_num = ?
+                        """,
+                        (anime_name, old_s, old_p),
+                    )
+                else:
+                    connection.execute(
+                        f"""
+                        UPDATE {table}
+                        SET season_num = ?, part_num = ?
+                        WHERE anime_name = ? AND season_num = ?
+                          AND part_num = ?
+                        """,
+                        (new_s, new_p, anime_name, old_s, old_p),
+                    )
+
+            # اسم‌های جستجوی گروهی (با OR IGNORE تا برخورد یکتایی نترکد)
+            connection.execute(
+                """
+                UPDATE OR IGNORE anime_extra_names
+                SET season_num = ?, part_num = ?
+                WHERE scope = 'group' AND anime_name = ?
+                  AND season_num = ? AND part_num = ?
+                """,
+                (new_s, new_p, anime_name, old_s, old_p),
+            )
+            connection.execute(
+                """
+                DELETE FROM anime_extra_names
+                WHERE scope = 'group' AND anime_name = ?
+                  AND season_num = ? AND part_num = ?
+                """,
+                (anime_name, old_s, old_p),
+            )
+
+            # درحال‌پخش‌های هم‌کلید هم با گروه جابه‌جا شوند
+            connection.execute(
+                """
+                UPDATE ongoing_animes
+                SET season_num = ?, part_num = ?
+                WHERE anime_name = ?
+                  AND COALESCE(season_num, '') = ?
+                  AND COALESCE(part_num, '') = ?
+                """,
+                (new_s, new_p, anime_name, old_s, old_p),
+            )
+
+            return {**base, "ok": True, "reason": "", "uploads": count}
+
     def group_panel_split_for(
         self,
         anime_name: str,

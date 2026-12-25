@@ -767,6 +767,54 @@ class UploadsMixin:
 
             return cursor.rowcount
 
+    def group_any_active(
+        self,
+        anime_name: str,
+        season_num: Optional[str],
+        part_num: Optional[str],
+    ) -> bool:
+        """۱.۲۵: آیا این فصل/پارت دست‌کم یک لینک فعال دارد؟"""
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM uploads
+                WHERE
+                    anime_name = ?
+                    AND COALESCE(season_num, '') = COALESCE(?, '')
+                    AND COALESCE(part_num, '') = COALESCE(?, '')
+                    AND COALESCE(status, 'active') = 'active'
+                """,
+                (anime_name, season_num, part_num),
+            ).fetchone()
+            return bool(row and row["cnt"])
+
+    def set_group_status(
+        self,
+        anime_name: str,
+        season_num: Optional[str],
+        part_num: Optional[str],
+        active: bool,
+    ) -> int:
+        """۱.۲۵: فعال/غیرفعال‌کردن **همه** لینک‌های یک فصل/پارت.
+
+        فقط لینک‌هایی که وضعیتشان عوض می‌شود شمرده می‌شوند
+        (نسخهٔ گروهیِ تاگل وضعیتِ جزئیات لینک)."""
+        new_status = "active" if active else "inactive"
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE uploads
+                SET status = ?
+                WHERE
+                    anime_name = ?
+                    AND COALESCE(season_num, '') = COALESCE(?, '')
+                    AND COALESCE(part_num, '') = COALESCE(?, '')
+                    AND COALESCE(status, 'active') <> ?
+                """,
+                (new_status, anime_name, season_num, part_num, new_status),
+            )
+            return cursor.rowcount
+
     def get_group_bluray(
         self,
         anime_name: str,

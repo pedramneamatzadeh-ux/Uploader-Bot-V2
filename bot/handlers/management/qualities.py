@@ -168,22 +168,13 @@ async def show_quality_list(
             ]
         )
     else:
-        # B22: تاگل بلوری — دامنه فقط اپیزود انتخاب‌شده
-        _bluray_on = db.get_group_bluray(
-            manage.get("name") or "",
-            manage.get("season") or "",
-            manage.get("part") or "",
-            episode_range=manage.get("episode"),
-        )
+        # ۱.۲۵: تنظیمات همین بازهٔ قسمت (بلوری، تکی‌کردن بازه، پنل فصل،
+        # ویرایش قسمت‌ها/محدوده) در «تنظیمات بیشتر»ی این صفحه است.
         keyboard.append(
             [
                 ib(
-                    (
-                        "🖨 بلوری: ✅ هست"
-                        if _bluray_on
-                        else "🖨 بلوری: ❌ نیست"
-                    ),
-                    callback_data="mg_bluray_ep",
+                    "⚙️ تنظیمات بیشتر",
+                    callback_data="mg_more_ep",
                     style="primary",
                 )
             ]
@@ -202,61 +193,9 @@ async def show_quality_list(
             ]
         )
 
-    # فاز ۱ اصلاحیه: تکی‌کردن بازهٔ همهٔ کیفیت‌های همین صفحه (مثلاً
-    # بازهٔ ۱-۱۲ با ۴۸۰ و ۷۲۰ و ۱۰۸۰ با هم تکی می‌شوند) + حالت «فقط پنل فصل».
-    if rows:
-        _any_split = any(
-            len(
-                parse_id_list(
-                    r.get("episode_range") or "", allow_zero=True
-                )
-                or []
-            ) > 1
-            and len(
-                parse_id_list(r.get("channel_msg_range") or "") or []
-            ) > 1
-            for r in rows
-        )
-        _ref = db.get_upload_by_id(rows[0]["session_id"]) or {}
-        try:
-            _ps_on = db.group_panel_split_for(
-                _ref.get("anime_name") or manage.get("name") or "",
-                _ref.get("season_num"),
-                _ref.get("part_num"),
-                _ref.get("anime_type") or "",
-            )
-        except Exception:  # noqa: BLE001 — پرچم نباید صفحه را بشکند
-            _ps_on = False
-        if _any_split:
-            keyboard.append(
-                [
-                    ib(
-                        "✂️ تکی‌کردن بازهٔ همهٔ کیفیت‌ها",
-                        callback_data="mg_split_group",
-                        style="primary",
-                    )
-                ]
-            )
-        if _ps_on:
-            keyboard.append(
-                [
-                    ib(
-                        "🗂️ پنل فصل تکی است ✅ — خاموش کن",
-                        callback_data=f"mg_psplit_off:{rows[0]['session_id']}",
-                        style="primary",
-                    )
-                ]
-            )
-        elif _any_split:
-            keyboard.append(
-                [
-                    ib(
-                        "🗂️ پنل فصل: فقط نمایش تکی",
-                        callback_data=f"mg_psplit:{rows[0]['session_id']}",
-                        style="primary",
-                    )
-                ]
-            )
+    # ۱.۲۵: «تکی‌کردن بازهٔ همهٔ کیفیت‌ها» و «پنل فصل: فقط نمایش تکی»
+    # از این صفحه به «⚙️ تنظیمات بیشتر» منتقل شدند (قسمت: mg_more_ep،
+    # سینمایی: mg_more).
 
     keyboard.append(
         [

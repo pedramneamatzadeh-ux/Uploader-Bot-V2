@@ -192,7 +192,8 @@ async def show_link_detail(
             ib(
                 "🗂️ پنل فصل: فقط نمایش تکی",
                 callback_data=f"mg_psplit:{session_id}",
-                style="primary",
+                # ۱.۲۵: درخواست مالک — دکمهٔ فعال‌سازیِ پنل تکی سبز باشد
+                style="success",
             )
         ]]
     else:
