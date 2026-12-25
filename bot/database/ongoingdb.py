@@ -77,6 +77,7 @@ class OngoingMixin:
                     anime_name,
                     season_num,
                     part_num,
+                    airing_day,
                     COALESCE(status, 'active') AS status,
                     admin_id,
                     created_at,
@@ -132,6 +133,7 @@ class OngoingMixin:
                     anime_name,
                     season_num,
                     part_num,
+                    airing_day,
                     COALESCE(status, 'active') AS status,
                     admin_id,
                     created_at,
@@ -276,6 +278,7 @@ class OngoingMixin:
                     anime_name,
                     season_num,
                     part_num,
+                    airing_day,
                     COALESCE(status, 'active') AS status
                 FROM ongoing_animes
                 WHERE COALESCE(status, 'active') = ?
@@ -283,5 +286,71 @@ class OngoingMixin:
                 """,
                 (status,),
             ).fetchall()
+
+        return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------------
+    # فاز ۳: روز پخش هفتگی («📺 انیمه‌های این فصل» در پنل یونا)
+    # ------------------------------------------------------------------
+    def set_ongoing_airing_day(
+        self,
+        anime_id: int,
+        airing_day: Optional[str],
+    ) -> bool:
+        """تنظیم روز پخش (شنبه…جمعه)؛ رشته خالی/None یعنی نامشخص."""
+        day = str(airing_day or "").strip() or None
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE ongoing_animes
+                SET airing_day = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (day, int(anime_id)),
+            )
+            return cursor.rowcount > 0
+
+    def get_ongoing_by_airing_day(
+        self,
+        airing_day: str = "",
+    ) -> List[Dict[str, Any]]:
+        """عنوان‌های فعالِ یک روز پخش (خالی = روز نامشخص)."""
+        day = str(airing_day or "").strip()
+        with self.connect() as connection:
+            if day:
+                rows = connection.execute(
+                    """
+                    SELECT
+                        id,
+                        anime_name,
+                        season_num,
+                        part_num,
+                        airing_day,
+                        COALESCE(status, 'active') AS status
+                    FROM ongoing_animes
+                    WHERE COALESCE(status, 'active') = 'active'
+                      AND airing_day = ?
+                    ORDER BY anime_name COLLATE NOCASE ASC,
+                             season_num ASC, part_num ASC
+                    """,
+                    (day,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT
+                        id,
+                        anime_name,
+                        season_num,
+                        part_num,
+                        airing_day,
+                        COALESCE(status, 'active') AS status
+                    FROM ongoing_animes
+                    WHERE COALESCE(status, 'active') = 'active'
+                      AND (airing_day IS NULL OR airing_day = '')
+                    ORDER BY anime_name COLLATE NOCASE ASC,
+                             season_num ASC, part_num ASC
+                    """,
+                ).fetchall()
 
         return [dict(row) for row in rows]

@@ -28,6 +28,7 @@ from ...constants import (
     ONGOING_UPLOAD_SELECT,
     ONGOING_UPLOAD_SINGLE_QUALITY,
     ONGOING_UPLOAD_SINGLE_RANGE,
+    AIRING_DAYS,
     Msg,
 )
 from ...database import db
@@ -59,6 +60,7 @@ from .views import (
     OG_SORT_MODES,
     show_ongoing_anime_detail,
     show_ongoing_anime_list,
+    show_ongoing_day_picker,
 )
 
 logger = logging.getLogger(__name__)
@@ -160,6 +162,31 @@ async def handle_ongoing_manage_callback(
         await show_ongoing_anime_list(chat_id, context, 0)
         await query.answer()
         return ONGOING_LIST
+
+    # --- فاز ۳: روز پخش هفتگی ---
+    if data.startswith("og_dayset:"):
+        try:
+            _, raw_id, raw_idx = data.split(":", 2)
+            anime_id = int(raw_id)
+            day_idx = int(raw_idx)
+        except (TypeError, ValueError):
+            await query.answer("❌ انتخاب نامعتبر است.", show_alert=True)
+            return ONGOING_DETAIL
+        day = AIRING_DAYS[day_idx] if 0 <= day_idx < 7 else ""
+        if db.set_ongoing_airing_day(anime_id, day):
+            await query.answer(
+                f"📅 روز پخش: {day or 'مشخص نیست'} ثبت شد."
+            )
+        else:
+            await query.answer("❌ انیمه پیدا نشد.", show_alert=True)
+        await show_ongoing_anime_detail(chat_id, context, anime_id)
+        return ONGOING_DETAIL
+
+    if data.startswith("og_day:"):
+        anime_id = int(data.split(":", 1)[1])
+        await show_ongoing_day_picker(chat_id, context, anime_id)
+        await query.answer()
+        return ONGOING_DETAIL
 
     if data.startswith("og_group_link:"):
         anime_id = int(data.split(":", 1)[1])

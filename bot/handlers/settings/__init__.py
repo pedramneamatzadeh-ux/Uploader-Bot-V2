@@ -46,10 +46,6 @@ from .inputs import receive_api_url_input
 from .inputs import receive_db_name_input
 from .inputs import receive_duration_input
 from .inputs import receive_caption_text_input
-from .inputs import receive_featured_cat
-from .inputs import receive_featured_name
-from .inputs import receive_featured_part_link
-from .inputs import receive_featured_part_title
 from .inputs import receive_yuna_sticker_input
 from .inputs import receive_yuna_sticker_cat_input
 from .inputs import receive_yuna_text_input

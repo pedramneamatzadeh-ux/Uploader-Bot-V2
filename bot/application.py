@@ -70,10 +70,6 @@ from .constants import (
     SETTINGS_DB_CHAT,
     SETTINGS_API_URL,
     SETTINGS_CAPTION_TEXT,
-    SETTINGS_FEATURED_CAT,
-    SETTINGS_FEATURED_NAME,
-    SETTINGS_FEATURED_PART_LINK,
-    SETTINGS_FEATURED_PART_TITLE,
     SETTINGS_YUNA_STICKER,
     SETTINGS_YUNA_STICKER_CAT,
     SETTINGS_YUNA_TEXT,
@@ -185,10 +181,6 @@ from .handlers.settings import (
     receive_db_name_input,
     receive_api_url_input,
     receive_caption_text_input,
-    receive_featured_cat,
-    receive_featured_name,
-    receive_featured_part_link,
-    receive_featured_part_title,
     receive_yuna_sticker_input,
     receive_yuna_sticker_cat_input,
     receive_yuna_text_input,
@@ -731,35 +723,6 @@ def _build_settings_conversation() -> ConversationHandler:
                 MessageHandler(
                     filters.TEXT & ~filters.COMMAND,
                     receive_yuna_text_input,
-                ),
-                _st_callback(),
-            ],
-            # فاز ۲: ساخت/ویرایش پک پست ویژه (اسم ← دسته ← پارت)
-            SETTINGS_FEATURED_NAME: [
-                MessageHandler(
-                    filters.TEXT & ~filters.COMMAND,
-                    receive_featured_name,
-                ),
-                _st_callback(),
-            ],
-            SETTINGS_FEATURED_CAT: [
-                MessageHandler(
-                    filters.TEXT & ~filters.COMMAND,
-                    receive_featured_cat,
-                ),
-                _st_callback(),
-            ],
-            SETTINGS_FEATURED_PART_TITLE: [
-                MessageHandler(
-                    filters.TEXT & ~filters.COMMAND,
-                    receive_featured_part_title,
-                ),
-                _st_callback(),
-            ],
-            SETTINGS_FEATURED_PART_LINK: [
-                MessageHandler(
-                    filters.TEXT & ~filters.COMMAND,
-                    receive_featured_part_link,
                 ),
                 _st_callback(),
             ],
