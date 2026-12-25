@@ -88,9 +88,10 @@ SUPPORT_FAQ = (
 _PROJECT_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-# عکس پنل یونا افقی است (نه عکس پروفایل مربعی ربات) — درخواست مالک.
+# عکس پنل یونا افقی و اختصاصیِ همین پنل است (نه عکس پروفایل مربعی
+# ربات و نه بنر کانال) — درخواست مالک.
 _PANEL_PHOTO_PATH = os.path.join(
-    _PROJECT_ROOT, "assets", "images", "yuna", "yuna_shiro_banner_pop_anime.jpg"
+    _PROJECT_ROOT, "assets", "images", "yuna", "yuna_panel_wide_banner.jpg"
 )
 _AVATAR_PATH = _PANEL_PHOTO_PATH
 
