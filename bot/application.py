@@ -987,7 +987,10 @@ def build_application() -> Application:
     )
     # ۲.۰.۱: پاسخِ استیکریِ پرامپت «افزودن استیکر به پک» هم به همین گیرنده می‌رسد
     application.add_handler(
-        MessageHandler(filters.Sticker, yuna_pending_text)
+        MessageHandler(
+            filters.Sticker.ALL & filters.ChatType.PRIVATE,
+            yuna_pending_text,
+        )
     )
 
     # فاز ب: پنل یونا — کال‌بک‌ها اختصاصی‌اند؛ تریگر متنی «یونا» عمداً
