@@ -27,6 +27,7 @@ from ...constants import (
     ONGOING_UPLOAD_SELECT,
     ONGOING_UPLOAD_SINGLE_QUALITY,
     ONGOING_UPLOAD_SINGLE_RANGE,
+    AIRING_DAYS,
     Msg,
 )
 from ...database import db
@@ -183,6 +184,61 @@ async def show_ongoing_anime_list(
     context.user_data["ongoing_manage"] = manage
 
 
+async def show_ongoing_day_picker(
+    chat_id: int,
+    context: ContextTypes.DEFAULT_TYPE,
+    anime_id: int,
+) -> None:
+    """فاز ۳: انتخاب روز پخش هفتگی عنوان درحال پخش (۷ روز + نامشخص)."""
+    item = db.get_ongoing_anime(anime_id)
+    if not item:
+        await context.bot.send_message(chat_id, "❌ انیمه پیدا نشد.")
+        return
+
+    current_day = (item.get("airing_day") or "").strip()
+    current_idx = (
+        AIRING_DAYS.index(current_day) if current_day in AIRING_DAYS else 7
+    )
+    labels = list(AIRING_DAYS) + ["🕐 مشخص نیست"]
+    keyboard = []
+    for base in range(0, 8, 2):
+        row = []
+        for idx in (base, base + 1):
+            mark = " ✅" if idx == current_idx else ""
+            row.append(
+                ib(
+                    f"{labels[idx]}{mark}",
+                    "primary",
+                    callback_data=f"og_dayset:{anime_id}:{idx}",
+                )
+            )
+        keyboard.append(row)
+    keyboard.append(
+        [
+            ib(
+                "◀️ بازگشت به جزئیات",
+                "danger",
+                callback_data=f"og_view:{anime_id}",
+            )
+        ]
+    )
+
+    text = (
+        f"📅 روز پخش «{item['anime_name']}» را انتخاب کن:\n\n"
+        f"فعلی: {current_day or 'مشخص نیست'}\n"
+        "این روز در بخش «📺 انیمه‌های این فصل» پنل یونا به کاربر نشان داده می‌شود."
+    )
+
+    manage = context.user_data.get("ongoing_manage", {})
+    msg_id = manage.get("detail_message_id")
+    new_id = await safe_edit_or_send(
+        context, chat_id, text, InlineKeyboardMarkup(keyboard), msg_id
+    )
+    manage["detail_message_id"] = new_id
+    manage["current_id"] = anime_id
+    context.user_data["ongoing_manage"] = manage
+
+
 async def show_ongoing_anime_detail(
     chat_id: int,
     context: ContextTypes.DEFAULT_TYPE,
@@ -225,6 +281,7 @@ async def show_ongoing_anime_detail(
         f"{part_line_txt}"
         f"📊 وضعیت: {status_text}\n"
         f"⏳ پخش لینک‌ها: {'اتمام پخش 🏁' if is_finished else 'درحال پخش'}\n"
+        f"📅 روز پخش: {item.get('airing_day') or 'مشخص نیست'}\n"
         f"👤 ثبت‌کننده: {item['admin_id']}\n"
         f"📅 ایجاد: {fmt_tehran(item['created_at'])}\n"
         f"♻️ بروزرسانی: {fmt_tehran(item['updated_at'])}"
@@ -261,6 +318,14 @@ async def show_ongoing_anime_detail(
                 "🔗 لینک این فصل",
                 "success",
                 callback_data=f"og_group_link:{anime_id}",
+            )
+        ],
+        [
+            # فاز ۳: روز پخش هفتگی (بخش «انیمه‌های این فصل» در پنل یونا)
+            ib(
+                f"📅 روز پخش: {item.get('airing_day') or '—'}",
+                "success",
+                callback_data=f"og_day:{anime_id}",
             )
         ],
         [

@@ -51,6 +51,12 @@ ADMIN_PENDING_KEY = "yuna_admin_pending"
 ADMIN_VIEW_KEY = "yuna_admin_req_view"
 ADMIN_SUP_PENDING_KEY = "yuna_admin_sup_pending"
 ADMIN_SUP_VIEW_KEY = "yuna_admin_sup_view"
+# فاز ۲ اصلاحیه: پک‌های پست ویژه در همین هاب (به‌جای تنظیمات مالک)
+ADMIN_FEAT_PENDING_KEY = "yuna_admin_feat_pending"
+ADMIN_FEAT_VIEW_KEY = "yuna_admin_feat_view"
+FEAT_PAGE_SIZE = 10
+FEAT_DEFAULT_CATEGORIES = ("معرفی انیمه", "آموزشی", "اطلاع‌رسانی", "سرگرمی")
+_FEAT_LINK_RE = re.compile(r"^(https?://)?(t\.me|telegram\.me)/\S+$", re.IGNORECASE)
 PAGE_SIZE = 5
 PENDING_TTL = 300
 
@@ -157,7 +163,9 @@ def _admin_display_name(user) -> str:
 # هاب 🌿 یونا
 # ---------------------------------------------------------------------------
 def hub_keyboard(
-    open_requests: int, open_tickets: int = 0
+    open_requests: int,
+    open_tickets: int = 0,
+    featured_count: int = 0,
 ) -> InlineKeyboardMarkup:
     req_label = (
         f"📥 درخواست انیمه ⏳{open_requests}" if open_requests else "📥 درخواست انیمه"
@@ -165,15 +173,22 @@ def hub_keyboard(
     sup_label = (
         f"🛟 پشتیبانی ⏳{open_tickets}" if open_tickets else "🛟 پشتیبانی"
     )
-    # چیدمان هاب (درخواست مالک): ردیف اول کپی لینک پنل، ردیف دوم
-    # پشتیبانی + درخواست انیمه (هر دو آبی)، آخر بازگشت به منوی اصلی.
+    feat_label = (
+        f"📨 پست‌های ویژه کانال 📚{featured_count}"
+        if featured_count
+        else "📨 پست‌های ویژه کانال"
+    )
+    # چیدمان هاب (درخواست مالک): پشتیبانی + درخواست انیمه (هر دو آبی)،
+    # بعد پست‌های ویژه (فاز ۲ اصلاحیه: انتقال از تنظیمات به همین هاب؛
+    # دکمه «کپی لینک پنل» حذف شد چون لینک در متن بالای هاب هست)،
+    # آخر بازگشت به منوی اصلی.
     return InlineKeyboardMarkup(
         [
-            [ib("📋 کپی لینک پنل", callback_data="yadmin:copy_link", style="primary")],
             [
                 ib(sup_label, callback_data="yadmin:sups:open:0", style="primary"),
                 ib(req_label, callback_data="yadmin:reqs:pending:0", style="primary"),
             ],
+            [ib(feat_label, callback_data="yadmin:feat", style="primary")],
             [ib("🏠 بازگشت به منوی اصلی", callback_data="yadmin:back_main")],
         ]
     )
@@ -196,7 +211,15 @@ async def _render_hub(
             f"<code>{html.escape(link_url)}</code>"
         )
     await _render(
-        context, chat_id, text, hub_keyboard(open_count, open_tickets), message_id
+        context,
+        chat_id,
+        text,
+        hub_keyboard(
+            open_count,
+            open_tickets,
+            db.count_featured_packs(active_only=True),
+        ),
+        message_id,
     )
 
 
@@ -960,6 +983,19 @@ async def handle_admin_pending_text(
                     )
             return True
 
+    # پرامپت پک پست ویژه (فاز ۲ اصلاحیه) قبل از پرامپت لینک درخواست
+    try:
+        feat_pending = context.user_data.get(ADMIN_FEAT_PENDING_KEY)
+    except (AttributeError, TypeError):
+        feat_pending = None
+    if isinstance(feat_pending, dict):
+        if float(feat_pending.get("expires") or 0) < time.time():
+            context.user_data.pop(ADMIN_FEAT_PENDING_KEY, None)
+        else:
+            return await _handle_feat_pending_text(
+                update, context, feat_pending
+            )
+
     try:
         pending = context.user_data.get(ADMIN_PENDING_KEY)
     except (AttributeError, TypeError):
@@ -1017,6 +1053,670 @@ async def handle_admin_pending_text(
     return True
 
 
+# ---------------------------------------------------------------------------
+# پک‌های پست ویژه کانال (فاز ۲ اصلاحیه: در هاب یونا + ویرایش هر پارت +
+# شیوه انتخاب پک برای پیشنهاد گاه‌به‌گاه)
+# ---------------------------------------------------------------------------
+FEAT_MODES = (
+    ("random", "🎲 تصادفی از همهٔ پک‌های فعال"),
+    ("selected", "⭐ فقط پک‌های منتخب"),
+    ("pinned", "📌 یک پک مشخص"),
+)
+
+
+def _feat_mode_label(mode: str) -> str:
+    for token, label in FEAT_MODES:
+        if token == mode:
+            return label
+    return FEAT_MODES[0][1]
+
+
+def _feat_view(context) -> Dict[str, Any]:
+    try:
+        view = context.user_data.get(ADMIN_FEAT_VIEW_KEY)
+    except (AttributeError, TypeError):
+        view = None
+    if not isinstance(view, dict):
+        view = {}
+    return view
+
+
+def _feat_page(context) -> int:
+    try:
+        return max(0, int(_feat_view(context).get("page") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _set_feat_page(context, page: int) -> None:
+    try:
+        view = dict(_feat_view(context))
+        view["page"] = max(0, int(page))
+        context.user_data[ADMIN_FEAT_VIEW_KEY] = view
+    except (AttributeError, TypeError):
+        pass
+
+
+def _feat_pin_page(context) -> int:
+    try:
+        return max(0, int(_feat_view(context).get("pin_page") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _set_feat_pin_page(context, page: int) -> None:
+    try:
+        view = dict(_feat_view(context))
+        view["pin_page"] = max(0, int(page))
+        context.user_data[ADMIN_FEAT_VIEW_KEY] = view
+    except (AttributeError, TypeError):
+        pass
+
+
+def _feat_escape(text: Any) -> str:
+    return html.escape(str(text or ""))
+
+
+def _feat_clamp_page(page: int) -> int:
+    pages = max(1, -(-db.count_featured_packs() // FEAT_PAGE_SIZE))
+    return min(max(0, page), pages - 1)
+
+
+def _feat_list_text(page: int) -> str:
+    page = _feat_clamp_page(page)
+    total_pages = max(1, -(-db.count_featured_packs() // FEAT_PAGE_SIZE))
+    packs = db.list_featured_packs(page)
+    settings = db.featured_pick_settings()
+    lines = [
+        "📨 <b>پست‌های ویژهٔ کانال</b>",
+        "این پک‌ها گاهی در پیام گاه‌به‌گاهِ یونا به کاربرها پیشنهاد می‌شوند.",
+        f"🎲 شیوهٔ انتخاب: {html.escape(_feat_mode_label(settings['mode']))}",
+    ]
+    if settings["mode"] == "pinned" and settings["pinned_id"]:
+        pinned = db.get_featured_pack(int(settings["pinned_id"]))
+        if pinned:
+            lines.append(
+                f"📌 پک مشخص: {_feat_escape(pinned.get('title'))}"
+            )
+    lines += [
+        f"📄 صفحه {page + 1} از {total_pages}",
+        "",
+    ]
+    if not packs:
+        lines.append("هنوز پکی ثبت نشده است.")
+    for offset, pack in enumerate(packs):
+        idx = page * FEAT_PAGE_SIZE + offset + 1
+        icon = "🟢" if pack["status"] == "active" else "🔴"
+        star = " ⭐" if int(pack.get("is_selected") or 0) else ""
+        lines.append(
+            f"{idx}. {icon}{star} {_feat_escape(pack['title'])}"
+            f" — 🏷 {_feat_escape(pack.get('category') or '—')}"
+            f" — 📚 {pack['parts_count']} پارت"
+        )
+    return "\n".join(lines)
+
+
+def _feat_list_keyboard(page: int) -> InlineKeyboardMarkup:
+    page = _feat_clamp_page(page)
+    total_pages = max(1, -(-db.count_featured_packs() // FEAT_PAGE_SIZE))
+    rows = []
+    for pack in db.list_featured_packs(page):
+        icon = "🟢" if pack["status"] == "active" else "🔴"
+        star = "⭐ " if int(pack.get("is_selected") or 0) else ""
+        rows.append(
+            [
+                ib(
+                    f"{icon} {star}{_short(pack['title'], 30)}"
+                    f" ({pack['parts_count']} پارت)",
+                    callback_data=f"yadmin:feat_view:{pack['id']}",
+                    style="primary",
+                )
+            ]
+        )
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(
+                ib("⬅️ قبلی", callback_data=f"yadmin:feat_page:{page - 1}")
+            )
+        nav.append(
+            ib(f"📄 {page + 1}/{total_pages}",
+               callback_data=f"yadmin:feat_page:{page}")
+        )
+        if page < total_pages - 1:
+            nav.append(
+                ib("بعدی ➡️", callback_data=f"yadmin:feat_page:{page + 1}")
+            )
+        rows.append(nav)
+    rows.append(
+        [
+            ib("➕ پک تازه", callback_data="yadmin:feat_new", style="success"),
+            ib("🎲 شیوهٔ انتخاب پک", callback_data="yadmin:feat_mode",
+               style="primary"),
+        ]
+    )
+    rows.append([ib("🔙 بازگشت به بخش یونا", callback_data="yadmin:home")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _feat_detail_text(pack: Dict[str, Any]) -> str:
+    parts = db.get_featured_parts(int(pack["id"]))
+    status_text = "فعال ✅" if pack["status"] == "active" else "غیرفعال 🔴"
+    star_text = "بله ⭐" if int(pack.get("is_selected") or 0) else "نه"
+    settings = db.featured_pick_settings()
+    lines = [
+        "📨 <b>جزئیات پک پست ویژه</b>",
+        "",
+        f"📛 اسم گروهی: {_feat_escape(pack['title'])}",
+        f"🏷 دسته: {_feat_escape(pack.get('category') or '—')}",
+        f"📊 وضعیت: {status_text}",
+        f"⭐ منتخب: {star_text}",
+        f"📚 تعداد پارت: {len(parts)}",
+    ]
+    if (
+        settings["mode"] == "pinned"
+        and int(settings["pinned_id"] or 0) == int(pack["id"])
+    ):
+        lines.append("📌 این پک، پکِ مشخصِ پیشنهادهاست")
+    lines += ["", "پارت‌ها (برای ویرایش/حذف روی هر پارت بزن):"]
+    if not parts:
+        lines.append("هنوز پارتی ندارد — با «افزودن پارت» شروع کن.")
+    for part in parts:
+        lines.append(
+            f"{part['part_order']}. {_feat_escape(part['title'])}"
+        )
+        lines.append(f"   <code>{_feat_escape(part['url'])}</code>")
+    return "\n".join(lines)
+
+
+def _feat_detail_keyboard(
+    pack: Dict[str, Any], parts: list
+) -> InlineKeyboardMarkup:
+    pack_id = int(pack["id"])
+    active = pack["status"] == "active"
+    selected = int(pack.get("is_selected") or 0) > 0
+    rows = []
+    for part in parts:
+        rows.append(
+            [
+                ib(
+                    f"✏️ پارت {part['part_order']}: {_short(part['title'], 26)}",
+                    callback_data=f"yadmin:feat_part:{part['id']}",
+                    style="primary",
+                )
+            ]
+        )
+    rows.append(
+        [
+            ib(
+                "🚫 غیرفعال کن" if active else "✅ فعال کن",
+                callback_data=f"yadmin:feat_toggle:{pack_id}",
+                style="danger" if active else "success",
+            ),
+            ib(
+                "⭐ منتخب کن" if not selected else "⭐ منتخب است ✅",
+                callback_data=f"yadmin:feat_sel:{pack_id}",
+                style="success" if selected else "primary",
+            ),
+        ]
+    )
+    rows.append(
+        [
+            ib("✏️ تغییر اسم گروهی",
+               callback_data=f"yadmin:feat_rename:{pack_id}",
+               style="primary"),
+            ib("🏷 تغییر دسته",
+               callback_data=f"yadmin:feat_cat:{pack_id}",
+               style="primary"),
+        ]
+    )
+    rows.append(
+        [
+            ib("➕ افزودن پارت",
+               callback_data=f"yadmin:feat_addpart:{pack_id}",
+               style="success"),
+            ib("🗑️ حذف پک",
+               callback_data=f"yadmin:feat_del:{pack_id}",
+               style="danger"),
+        ]
+    )
+    rows.append([ib("🔙 بازگشت به فهرست", callback_data="yadmin:feat")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _feat_part_text(pack: Dict[str, Any], part: Dict[str, Any]) -> str:
+    total = len(db.get_featured_parts(int(pack["id"])))
+    return "\n".join(
+        [
+            "📄 <b>ویرایش پارت</b>",
+            "",
+            f"📨 پک: {_feat_escape(pack['title'])}",
+            f"🔢 پارت {part['part_order']} از {total}",
+            f"📛 اسم پارت: {_feat_escape(part['title'])}",
+            f"🔗 لینک: <code>{_feat_escape(part['url'])}</code>",
+        ]
+    )
+
+
+def _feat_part_keyboard(
+    pack_id: int, part_id: int
+) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                ib("✏️ تغییر اسم پارت",
+                   callback_data=f"yadmin:feat_part_title:{part_id}",
+                   style="primary"),
+                ib("🔗 تغییر لینک پارت",
+                   callback_data=f"yadmin:feat_part_link:{part_id}",
+                   style="primary"),
+            ],
+            [
+                ib("🗑️ حذف این پارت",
+                   callback_data=f"yadmin:feat_part_del:{part_id}",
+                   style="danger")
+            ],
+            [
+                ib("🔙 بازگشت به پک",
+                   callback_data=f"yadmin:feat_view:{pack_id}")
+            ],
+        ]
+    )
+
+
+def _feat_cat_keyboard(back_callback: str) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            ib(cat, callback_data=f"yadmin:feat_catset:{cat}",
+               style="primary")
+        ]
+        for cat in FEAT_DEFAULT_CATEGORIES
+    ]
+    rows.append(
+        [ib("✏️ دستهٔ تازه", callback_data="yadmin:feat_catcustom",
+            style="success")]
+    )
+    rows.append([ib("🔙 بازگشت", callback_data=back_callback)])
+    return InlineKeyboardMarkup(rows)
+
+
+def _feat_mode_text() -> str:
+    settings = db.featured_pick_settings()
+    lines = [
+        "🎲 <b>شیوهٔ انتخاب پک برای پیشنهاد</b>",
+        "",
+        "وقتی پیام گاه‌به‌گاه یونا قرار است پست ویژه‌ای پیشنهاد بدهد، کدام پک برود؟",
+        "",
+        f"فعلی: {_feat_escape(_feat_mode_label(settings['mode']))}",
+    ]
+    if settings["mode"] == "pinned" and settings["pinned_id"]:
+        pinned = db.get_featured_pack(int(settings["pinned_id"]))
+        if pinned:
+            lines.append(
+                f"📌 پک مشخص: {_feat_escape(pinned.get('title'))}"
+            )
+        else:
+            lines.append("📌 هنوز پکی مشخص نشده است.")
+    lines += [
+        "",
+        "«فقط منتخب‌ها» یعنی فقط پک‌هایی که در جزئیاتشان ⭐ منتخب شده‌اند.",
+        "در همهٔ حالت‌ها پکِ دیده‌شده برای همان کاربر دوباره نمی‌رود.",
+    ]
+    return "\n".join(lines)
+
+
+def _feat_mode_keyboard() -> InlineKeyboardMarkup:
+    settings = db.featured_pick_settings()
+    mode = settings["mode"]
+    rows = []
+    for token, label in FEAT_MODES:
+        mark = " ✅" if token == mode else ""
+        rows.append(
+            [
+                ib(
+                    f"{label}{mark}",
+                    callback_data=f"yadmin:feat_modeset:{token}",
+                    style="success" if token == mode else "primary",
+                )
+            ]
+        )
+    rows.append([ib("🔙 بازگشت به فهرست پک‌ها", callback_data="yadmin:feat")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _feat_pinpick_text(page: int) -> str:
+    pages = max(1, -(-db.count_featured_packs() // FEAT_PAGE_SIZE))
+    return "\n".join(
+        [
+            "📌 <b>پک مشخص را انتخاب کن</b>",
+            "",
+            "از این به بعد در پیام‌های گاه‌به‌گاه فقط همین پک پیشنهاد می‌شود "
+            "(به کاربری که قبلاً دیده‌اش نمی‌رود).",
+            f"📄 صفحه {min(max(0, page), pages - 1) + 1} از {pages}",
+        ]
+    )
+
+
+def _feat_pinpick_keyboard(page: int) -> InlineKeyboardMarkup:
+    pages = max(1, -(-db.count_featured_packs() // FEAT_PAGE_SIZE))
+    page = min(max(0, page), pages - 1)
+    settings = db.featured_pick_settings()
+    pinned_id = int(settings["pinned_id"] or 0)
+    rows = []
+    for pack in db.list_featured_packs(page):
+        icon = "🟢" if pack["status"] == "active" else "🔴"
+        mark = " 📌" if int(pack["id"]) == pinned_id else ""
+        rows.append(
+            [
+                ib(
+                    f"{icon} {_short(pack['title'], 32)}{mark}",
+                    callback_data=f"yadmin:feat_pinset:{pack['id']}",
+                    style="primary",
+                )
+            ]
+        )
+    if pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(
+                ib("⬅️ قبلی", callback_data=f"yadmin:feat_pinpage:{page - 1}")
+            )
+        nav.append(
+            ib(f"📄 {page + 1}/{pages}",
+               callback_data=f"yadmin:feat_pinpage:{page}")
+        )
+        if page < pages - 1:
+            nav.append(
+                ib("بعدی ➡️", callback_data=f"yadmin:feat_pinpage:{page + 1}")
+            )
+        rows.append(nav)
+    rows.append(
+        [ib("🔙 بازگشت به شیوهٔ انتخاب", callback_data="yadmin:feat_mode")]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+def _feat_prompt_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [[ib("❌ انصراف", callback_data="yadmin:feat_cancel", style="danger")]]
+    )
+
+
+async def _render_feat_list(context, chat_id, page, message_id=None) -> None:
+    page = _feat_clamp_page(page)
+    _set_feat_page(context, page)
+    await _render(
+        context, chat_id,
+        _feat_list_text(page), _feat_list_keyboard(page), message_id,
+    )
+
+
+async def _render_feat_detail(context, chat_id, pack_id, message_id=None) -> None:
+    pack = db.get_featured_pack(int(pack_id))
+    if not pack:
+        await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+        return
+    parts = db.get_featured_parts(int(pack_id))
+    await _render(
+        context, chat_id,
+        _feat_detail_text(pack), _feat_detail_keyboard(pack, parts), message_id,
+    )
+
+
+async def _render_feat_part(context, chat_id, part_id, message_id=None) -> None:
+    part = db.get_featured_part(int(part_id))
+    if not part:
+        await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+        return
+    pack = db.get_featured_pack(int(part["pack_id"])) or {}
+    await _render(
+        context, chat_id,
+        _feat_part_text(pack, part),
+        _feat_part_keyboard(int(part["pack_id"]), int(part_id)),
+        message_id,
+    )
+
+
+async def _render_feat_mode(context, chat_id, message_id=None) -> None:
+    await _render(
+        context, chat_id, _feat_mode_text(), _feat_mode_keyboard(), message_id
+    )
+
+
+async def _render_feat_pinpick(context, chat_id, page, message_id=None) -> None:
+    _set_feat_pin_page(context, page)
+    await _render(
+        context, chat_id,
+        _feat_pinpick_text(page), _feat_pinpick_keyboard(page), message_id,
+    )
+
+
+async def _start_feat_pending(
+    context, chat_id, message_id, pending: Dict[str, Any], prompt_text: str
+) -> None:
+    pending = dict(pending)
+    pending.update(
+        {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "expires": time.time() + PENDING_TTL,
+        }
+    )
+    try:
+        context.user_data[ADMIN_FEAT_PENDING_KEY] = pending
+    except (AttributeError, TypeError):
+        pass
+    await _render(context, chat_id, prompt_text, _feat_prompt_keyboard(), message_id)
+
+
+def _clear_feat_pending(context) -> None:
+    try:
+        context.user_data.pop(ADMIN_FEAT_PENDING_KEY, None)
+    except (AttributeError, TypeError):
+        pass
+
+
+async def _render_feat_back(context, chat_id, message_id, pending) -> None:
+    """بازگشت از پرامپت لغوشده: پارت ← پک ← فهرست."""
+    pending = pending or {}
+    if pending.get("part_id"):
+        await _render_feat_part(context, chat_id, pending["part_id"], message_id)
+    elif pending.get("pack_id"):
+        await _render_feat_detail(context, chat_id, pending["pack_id"], message_id)
+    else:
+        await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+
+
+async def _feat_finish_category(
+    context, chat_id, message_id, pending, category: str, admin_id
+) -> None:
+    """ثبت دسته؛ در حالت ساخت، پک ساخته و پرامپت پارت اول شروع می‌شود."""
+    if pending.get("mode") == "create":
+        title = str(pending.get("title") or "").strip()
+        if not title:
+            _clear_feat_pending(context)
+            await _render_feat_list(context, chat_id, 0, message_id)
+            return
+        pack_id = db.create_featured_pack(title, category, admin_id)
+        await _start_feat_pending(
+            context, chat_id, message_id,
+            {
+                "step": "part_title_new",
+                "mode": "create",
+                "pack_id": pack_id,
+            },
+            "📨 اسم پارت اول را بفرست:\n\n"
+            "مثلاً «پارت ۱: معرفی» یا «قسمت اول».\n"
+            "برای انصراف «لغو» را بفرست.",
+        )
+        return
+    pack_id = pending.get("pack_id")
+    if pack_id:
+        db.update_featured_pack(int(pack_id), category=category)
+    _clear_feat_pending(context)
+    if pack_id:
+        await _render_feat_detail(context, chat_id, int(pack_id), message_id)
+    else:
+        await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+
+
+_FEAT_CANCEL_WORDS = ("لغو", "انصراف", "بیخیال")
+
+
+async def _handle_feat_pending_text(update, context, pending) -> bool:
+    """گام‌های متنی ساخت/ویرایش پک ویژه در هاب یونا. True یعنی مصرف شد."""
+    message = update.effective_message
+    if not message or not (message.text or ""):
+        return True
+    text = message.text.strip()
+    chat_id = pending.get("chat_id")
+    message_id = pending.get("message_id")
+    step = str(pending.get("step") or "")
+
+    if text in _FEAT_CANCEL_WORDS:
+        _clear_feat_pending(context)
+        await _render_feat_back(context, chat_id, message_id, pending)
+        return True
+
+    def _refresh() -> Dict[str, Any]:
+        fresh = dict(pending)
+        fresh["expires"] = time.time() + PENDING_TTL
+        try:
+            context.user_data[ADMIN_FEAT_PENDING_KEY] = fresh
+        except (AttributeError, TypeError):
+            pass
+        return fresh
+
+    if step == "name":
+        if not text or len(text) > 80:
+            await message.reply_text(
+                "❌ اسم باید بین ۱ تا ۸۰ نویسه باشد — دوباره بفرست."
+            )
+            return True
+        fresh = _refresh()
+        fresh["title"] = text
+        fresh["mode"] = "create"
+        fresh["step"] = "cat"
+        try:
+            context.user_data[ADMIN_FEAT_PENDING_KEY] = fresh
+        except (AttributeError, TypeError):
+            pass
+        await _render(
+            context, chat_id,
+            "🏷 دستهٔ پک را انتخاب کن:\n\n"
+            "یکی از دسته‌های آماده را بزن یا دستهٔ تازه بساز.",
+            _feat_cat_keyboard("yadmin:feat"), message_id,
+        )
+        return True
+
+    if step == "cat_custom":
+        if not text or len(text) > 40:
+            await message.reply_text(
+                "❌ اسم دسته باید بین ۱ تا ۴۰ نویسه باشد — دوباره بفرست."
+            )
+            return True
+        admin = update.effective_user
+        await _feat_finish_category(
+            context, chat_id, message_id, pending, text,
+            admin.id if admin else 0,
+        )
+        return True
+
+    if step == "rename":
+        if not text or len(text) > 80:
+            await message.reply_text(
+                "❌ اسم باید بین ۱ تا ۸۰ نویسه باشد — دوباره بفرست."
+            )
+            return True
+        pack_id = pending.get("pack_id")
+        if pack_id:
+            db.update_featured_pack(int(pack_id), title=text)
+        _clear_feat_pending(context)
+        if pack_id:
+            await _render_feat_detail(context, chat_id, int(pack_id), message_id)
+        else:
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+        return True
+
+    if step == "part_title_new":
+        if not text or len(text) > 100:
+            await message.reply_text(
+                "❌ اسم پارت باید بین ۱ تا ۱۰۰ نویسه باشد — دوباره بفرست."
+            )
+            return True
+        fresh = _refresh()
+        fresh["part_title"] = text
+        fresh["step"] = "part_link_new"
+        try:
+            context.user_data[ADMIN_FEAT_PENDING_KEY] = fresh
+        except (AttributeError, TypeError):
+            pass
+        await _render(
+            context, chat_id,
+            "🔗 حالا لینک این پارت را بفرست:\n"
+            "لینک پست کانال (https://t.me/...) یا لینک پیام کانال.\n\n"
+            "برای انصراف «لغو» را بفرست.",
+            _feat_prompt_keyboard(), message_id,
+        )
+        return True
+
+    if step == "part_link_new":
+        if not _FEAT_LINK_RE.match(text):
+            await message.reply_text(
+                "❌ این لینک معتبر نیست؛ لینک کامل پست/پیام کانال را بفرست "
+                "(مثل https://t.me/ChannelName/123)."
+            )
+            return True
+        url = text if text.lower().startswith(("http://", "https://")) else "https://" + text
+        pack_id = pending.get("pack_id")
+        title = str(pending.get("part_title") or "").strip()
+        if pack_id and title:
+            db.add_featured_part(int(pack_id), title, url)
+        _clear_feat_pending(context)
+        if pack_id:
+            await _render_feat_detail(context, chat_id, int(pack_id), message_id)
+        else:
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+        return True
+
+    if step == "part_title_edit":
+        if not text or len(text) > 100:
+            await message.reply_text(
+                "❌ اسم پارت باید بین ۱ تا ۱۰۰ نویسه باشد — دوباره بفرست."
+            )
+            return True
+        part_id = pending.get("part_id")
+        if part_id:
+            db.update_featured_part(int(part_id), title=text)
+        _clear_feat_pending(context)
+        if part_id:
+            await _render_feat_part(context, chat_id, int(part_id), message_id)
+        else:
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+        return True
+
+    if step == "part_link_edit":
+        if not _FEAT_LINK_RE.match(text):
+            await message.reply_text(
+                "❌ این لینک معتبر نیست؛ لینک کامل پست/پیام کانال را بفرست "
+                "(مثل https://t.me/ChannelName/123)."
+            )
+            return True
+        url = text if text.lower().startswith(("http://", "https://")) else "https://" + text
+        part_id = pending.get("part_id")
+        if part_id:
+            db.update_featured_part(int(part_id), url=url)
+        _clear_feat_pending(context)
+        if part_id:
+            await _render_feat_part(context, chat_id, int(part_id), message_id)
+        else:
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+        return True
+
+    # گام ناشناخته (مثلاً «cat» که منتظر دکمه است): بی‌اثر بمان و رد کن
+    return True
+
+
 def _prompt_keyboard(request_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
@@ -1067,6 +1767,8 @@ async def handle_yuna_admin_callback(
             context.user_data.pop(ADMIN_PENDING_KEY, None)
         if not data.startswith("yadmin:sup_reply:"):
             context.user_data.pop(ADMIN_SUP_PENDING_KEY, None)
+        if not data.startswith("yadmin:feat"):
+            context.user_data.pop(ADMIN_FEAT_PENDING_KEY, None)
     except (AttributeError, TypeError):
         pass
 
@@ -1089,22 +1791,7 @@ async def handle_yuna_admin_callback(
         await go_to_main_menu(context, chat_id)
         return ConversationHandler.END
 
-    if data == "yadmin:copy_link":
-        # لینک را در یک پیام جدا و فقط-کد می‌فرستیم تا با یک لمس کپی شود
-        link_url = await panel_link_url(context)
-        if link_url:
-            try:
-                await context.bot.send_message(
-                    chat_id,
-                    f"<code>{html.escape(link_url)}</code>",
-                    parse_mode="HTML",
-                )
-            except TelegramError:
-                logger.debug("ارسال لینک پنل برای کپی ممکن نشد", exc_info=True)
-            await _answer(query, "🔗 لینک رو فرستادم؛ روش بزن تا کپی بشه")
-        else:
-            await _answer(query, "لینک ساخته نشد 🌿", alert=True)
-        return YUNA_ADMIN_PANEL
+    # دکمهٔ «📋 کپی لینک پنل» حذف شد (لینک در متن بالای هاب هست — درخواست مالک)
 
     # --- پشتیبانی (فاز ب۴) ---
     if data.startswith("yadmin:sups:"):
@@ -1340,6 +2027,355 @@ async def handle_yuna_admin_callback(
         await _answer(query)
         if request_id is not None:
             await _render_detail(context, chat_id, request_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    # --- پک‌های پست ویژه کانال (فاز ۲ اصلاحیه: در هاب یونا) ---
+    if data == "yadmin:feat":
+        await _answer(query)
+        await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_page:"):
+        await _answer(query)
+        await _render_feat_list(
+            context, chat_id, _id_from(data, "yadmin:feat_page:") or 0, message_id
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data == "yadmin:feat_new":
+        await _answer(query)
+        await _start_feat_pending(
+            context, chat_id, message_id,
+            {"step": "name", "mode": "create"},
+            "📨 اسم نمایشی پک تازه را بفرست:\n\n"
+            "همین اسم بالای پک به کاربر نشان داده می‌شود "
+            "(مثلاً «معرفی کامل Frieren»).\n"
+            "برای انصراف «لغو» را بفرست.",
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_view:"):
+        pack_id = _id_from(data, "yadmin:feat_view:")
+        await _answer(query)
+        if pack_id is None or not db.get_featured_pack(pack_id):
+            await _answer(query, "❌ پک پیدا نشد.", alert=True)
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+            return YUNA_ADMIN_PANEL
+        await _render_feat_detail(context, chat_id, pack_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_toggle:"):
+        pack_id = _id_from(data, "yadmin:feat_toggle:")
+        pack = db.get_featured_pack(pack_id) if pack_id else None
+        if not pack or not db.toggle_featured_pack(pack_id):
+            await _answer(query, "❌ پک پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        fresh = db.get_featured_pack(pack_id)
+        await _answer(
+            query,
+            "✅ پک فعال شد."
+            if fresh and fresh["status"] == "active"
+            else "🔕 پک غیرفعال شد.",
+        )
+        await _render_feat_detail(context, chat_id, pack_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_sel:"):
+        pack_id = _id_from(data, "yadmin:feat_sel:")
+        pack = db.get_featured_pack(pack_id) if pack_id else None
+        if not pack or not db.toggle_featured_selected(pack_id):
+            await _answer(query, "❌ پک پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        fresh = db.get_featured_pack(pack_id)
+        await _answer(
+            query,
+            "⭐ منتخب شد."
+            if fresh and int(fresh.get("is_selected") or 0)
+            else "☆ از منتخب‌ها برداشته شد.",
+        )
+        await _render_feat_detail(context, chat_id, pack_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_rename:"):
+        pack_id = _id_from(data, "yadmin:feat_rename:")
+        pack = db.get_featured_pack(pack_id) if pack_id else None
+        if not pack:
+            await _answer(query, "❌ پک پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        await _start_feat_pending(
+            context, chat_id, message_id,
+            {"step": "rename", "mode": "edit", "pack_id": pack_id},
+            f"✏️ اسم گروهی فعلی: {_feat_escape(pack['title'])}\n\n"
+            "اسم تازه را بفرست. برای انصراف «لغو» را بفرست.",
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_catset:"):
+        category = data[len("yadmin:feat_catset:"):].strip()
+        try:
+            pending = context.user_data.get(ADMIN_FEAT_PENDING_KEY)
+        except (AttributeError, TypeError):
+            pending = None
+        if not isinstance(pending, dict) or not category:
+            await _answer(query, "❌ این انتخاب منقضی شده است.", alert=True)
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        await _feat_finish_category(
+            context, chat_id, message_id, pending, category,
+            query.from_user.id,
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data == "yadmin:feat_catcustom":
+        try:
+            pending = context.user_data.get(ADMIN_FEAT_PENDING_KEY)
+        except (AttributeError, TypeError):
+            pending = None
+        if not isinstance(pending, dict):
+            await _answer(query, "❌ این انتخاب منقضی شده است.", alert=True)
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        await _start_feat_pending(
+            context, chat_id, message_id,
+            {
+                "step": "cat_custom",
+                "mode": pending.get("mode") or "edit",
+                "pack_id": pending.get("pack_id") or 0,
+                "title": pending.get("title") or "",
+            },
+            "🏷 اسم دستهٔ تازه را بفرست:\n\n"
+            "مثلاً «معرفی انیمه» یا «آموزشی».\n"
+            "برای انصراف «لغو» را بفرست.",
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_cat:"):
+        pack_id = _id_from(data, "yadmin:feat_cat:")
+        if pack_id is None or not db.get_featured_pack(pack_id):
+            await _answer(query, "❌ پک پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        try:
+            context.user_data[ADMIN_FEAT_PENDING_KEY] = {
+                "step": "cat",
+                "mode": "edit",
+                "pack_id": pack_id,
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "expires": time.time() + PENDING_TTL,
+            }
+        except (AttributeError, TypeError):
+            pass
+        await _render(
+            context, chat_id,
+            "🏷 دستهٔ پک را انتخاب کن:\n\n"
+            "یکی از دسته‌های آماده را بزن یا دستهٔ تازه بساز.",
+            _feat_cat_keyboard(f"yadmin:feat_view:{pack_id}"), message_id,
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_addpart:"):
+        pack_id = _id_from(data, "yadmin:feat_addpart:")
+        if pack_id is None or not db.get_featured_pack(pack_id):
+            await _answer(query, "❌ پک پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        await _start_feat_pending(
+            context, chat_id, message_id,
+            {"step": "part_title_new", "mode": "edit", "pack_id": pack_id},
+            "📨 اسم این پارت را بفرست:\n\nبرای انصراف «لغو» را بفرست.",
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_part_delyes:"):
+        part_id = _id_from(data, "yadmin:feat_part_delyes:")
+        part = db.get_featured_part(part_id) if part_id else None
+        if not part:
+            await _answer(query, "❌ پارت پیدا نشد.", alert=True)
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+            return YUNA_ADMIN_PANEL
+        pack_id = int(part["pack_id"])
+        db.delete_featured_part(part_id)
+        await _answer(query, "🗑️ پارت حذف شد.")
+        await _render_feat_detail(context, chat_id, pack_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_part_del:"):
+        part_id = _id_from(data, "yadmin:feat_part_del:")
+        part = db.get_featured_part(part_id) if part_id else None
+        if not part:
+            await _answer(query, "❌ پارت پیدا نشد.", alert=True)
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        await _render(
+            context, chat_id,
+            "🗑️ این پارت حذف شود؟\n\n"
+            f"پارت {part['part_order']}: {_feat_escape(part['title'])}\n"
+            "بقیهٔ پارت‌های پک دوباره شماره‌گذاری می‌شوند.",
+            InlineKeyboardMarkup(
+                [
+                    [
+                        ib("✅ بله، حذف کن",
+                           callback_data=f"yadmin:feat_part_delyes:{part_id}",
+                           style="danger"),
+                        ib("◀️ بازگشت",
+                           callback_data=f"yadmin:feat_part:{part_id}"),
+                    ]
+                ]
+            ),
+            message_id,
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_part_title:"):
+        part_id = _id_from(data, "yadmin:feat_part_title:")
+        part = db.get_featured_part(part_id) if part_id else None
+        if not part:
+            await _answer(query, "❌ پارت پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        await _start_feat_pending(
+            context, chat_id, message_id,
+            {
+                "step": "part_title_edit",
+                "mode": "edit",
+                "pack_id": int(part["pack_id"]),
+                "part_id": part_id,
+            },
+            f"✏️ اسم فعلی پارت: {_feat_escape(part['title'])}\n\n"
+            "اسم تازه را بفرست. برای انصراف «لغو» را بفرست.",
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_part_link:"):
+        part_id = _id_from(data, "yadmin:feat_part_link:")
+        part = db.get_featured_part(part_id) if part_id else None
+        if not part:
+            await _answer(query, "❌ پارت پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        await _start_feat_pending(
+            context, chat_id, message_id,
+            {
+                "step": "part_link_edit",
+                "mode": "edit",
+                "pack_id": int(part["pack_id"]),
+                "part_id": part_id,
+            },
+            "🔗 لینک تازهٔ این پارت را بفرست:\n"
+            "لینک کامل پست/پیام کانال (مثل https://t.me/ChannelName/123).\n\n"
+            "برای انصراف «لغو» را بفرست.",
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_part:"):
+        part_id = _id_from(data, "yadmin:feat_part:")
+        await _answer(query)
+        if part_id is None or not db.get_featured_part(part_id):
+            await _answer(query, "❌ پارت پیدا نشد.", alert=True)
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+            return YUNA_ADMIN_PANEL
+        await _render_feat_part(context, chat_id, part_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_delyes:"):
+        pack_id = _id_from(data, "yadmin:feat_delyes:")
+        if pack_id and db.delete_featured_pack(pack_id):
+            await _answer(query, "🗑️ پک حذف شد.")
+        _clear_feat_pending(context)
+        await _render_feat_list(context, chat_id, 0, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_del:"):
+        pack_id = _id_from(data, "yadmin:feat_del:")
+        pack = db.get_featured_pack(pack_id) if pack_id else None
+        if not pack:
+            await _answer(query, "❌ پک پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        await _render(
+            context, chat_id,
+            "🗑️ حذف پک پست ویژه؟\n\n"
+            f"📛 {_feat_escape(pack['title'])}"
+            f" ({len(db.get_featured_parts(pack_id))} پارت)\n"
+            "همهٔ پارت‌هایش هم حذف می‌شوند و دیگر پیشنهاد نخواهد شد.",
+            InlineKeyboardMarkup(
+                [
+                    [
+                        ib("✅ بله، حذف کن",
+                           callback_data=f"yadmin:feat_delyes:{pack_id}",
+                           style="danger"),
+                        ib("◀️ بازگشت",
+                           callback_data=f"yadmin:feat_view:{pack_id}"),
+                    ]
+                ]
+            ),
+            message_id,
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data == "yadmin:feat_mode":
+        await _answer(query)
+        await _render_feat_mode(context, chat_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_modeset:"):
+        mode = data[len("yadmin:feat_modeset:"):]
+        if mode == "pinned":
+            await _answer(query)
+            await _render_feat_pinpick(
+                context, chat_id, _feat_pin_page(context), message_id
+            )
+            return YUNA_ADMIN_PANEL
+        if mode in ("random", "selected"):
+            db.set_featured_pick_settings(mode)
+            await _answer(query, f"🎲 شیوه انتخاب: {_feat_mode_label(mode)}")
+        else:
+            await _answer(query, "گزینه نامعتبر است.")
+        await _render_feat_mode(context, chat_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_pinpage:"):
+        await _answer(query)
+        await _render_feat_pinpick(
+            context, chat_id,
+            _id_from(data, "yadmin:feat_pinpage:") or 0, message_id,
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data == "yadmin:feat_pinpick":
+        await _answer(query)
+        await _render_feat_pinpick(
+            context, chat_id, _feat_pin_page(context), message_id
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_pinset:"):
+        pack_id = _id_from(data, "yadmin:feat_pinset:")
+        pack = db.get_featured_pack(pack_id) if pack_id else None
+        if not pack:
+            await _answer(query, "❌ پک پیدا نشد.", alert=True)
+            await _render_feat_pinpick(
+                context, chat_id, _feat_pin_page(context), message_id
+            )
+            return YUNA_ADMIN_PANEL
+        db.set_featured_pick_settings("pinned", pinned_id=pack_id)
+        await _answer(query, f"📌 پک مشخص شد: {_short(pack['title'], 30)}")
+        await _render_feat_mode(context, chat_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data == "yadmin:feat_cancel":
+        try:
+            pending = context.user_data.get(ADMIN_FEAT_PENDING_KEY)
+        except (AttributeError, TypeError):
+            pending = None
+        _clear_feat_pending(context)
+        await _answer(query, "❌ لغو شد.")
+        await _render_feat_back(context, chat_id, message_id, pending)
         return YUNA_ADMIN_PANEL
 
     await _answer(query, "گزینه نامعتبر است.")

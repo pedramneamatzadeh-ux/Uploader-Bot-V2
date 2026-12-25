@@ -88,6 +88,7 @@ class CoreMixin:
                     anime_name TEXT NOT NULL,
                     season_num TEXT,
                     part_num TEXT,
+                    airing_day TEXT,
                     status TEXT DEFAULT 'active',
                     admin_id INTEGER NOT NULL,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -247,6 +248,7 @@ class CoreMixin:
                     title TEXT NOT NULL,
                     category TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'active',
+                    is_selected INTEGER NOT NULL DEFAULT 0,
                     admin_id INTEGER,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -419,6 +421,13 @@ class CoreMixin:
                     "ALTER TABLE yuna_proactive_log "
                     "ADD COLUMN ref_id TEXT"
                 ),
+                # فاز ۲ اصلاحیه: پک «منتخب» (برای شیوه انتخاب «فقط منتخب‌ها»)
+                (
+                    "ALTER TABLE featured_packs "
+                    "ADD COLUMN is_selected INTEGER NOT NULL DEFAULT 0"
+                ),
+                # فاز ۳: روز پخش هفتگی انیمهٔ درحال پخش (شنبه…جمعه؛ خالی=نامشخص)
+                "ALTER TABLE ongoing_animes ADD COLUMN airing_day TEXT",
             )
 
             for migration in migrations:

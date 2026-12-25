@@ -21,7 +21,7 @@ from telegram.error import Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
 from ..config import config
-from ..constants import Msg, format_quality  # R52: نمایش بریسی کیفیت
+from ..constants import AIRING_DAYS, Msg, format_quality  # R52: نمایش بریسی کیفیت
 from ..database import db
 from ..keyboards import ib
 from ..utils import fmt_tehran, format_anime_title, track_user
@@ -34,6 +34,7 @@ PANEL_KEY = "yuna_panel"
 HISTORY_PAGE_SIZE = 4
 FAVORITES_PAGE_SIZE = 4
 REQUEST_PAGE_SIZE = 4
+SEASON_PAGE_SIZE = 8  # فاز ۳: عنوان‌های هر روز در «انیمه‌های این فصل»
 # فاز ب۳: عمر پرامپت ثبت درخواست (ثانیه) — بعدش متن‌های کاربر آزادند
 REQ_PENDING_TTL = 300
 SUP_PENDING_TTL = 300  # فاز ب۴: عمر پرامپت پیام پشتیبانی
@@ -204,6 +205,8 @@ def home_keyboard(proactive_enabled: bool) -> InlineKeyboardMarkup:
                 ib("📥 درخواست انیمه", callback_data="yuna:req", style="primary"),
                 ib("🎲 یه انیمه انتخاب کن", callback_data="yuna:surprise", style="primary"),
             ],
+            # فاز ۳: بخش «انیمه‌های این فصل» (بالای پشتیبانی/پیام یونا می‌ماند)
+            [ib("📺 انیمه‌های این فصل", callback_data="yuna:season", style="primary")],
             [ib("💡 بدونید خوبه", callback_data="yuna:tips", style="primary")],
             [
                 ib("🛟 پشتیبانی", callback_data="yuna:sup", style="success"),  # سبز (فقط این دو دکمه‌ی خانه)
@@ -752,6 +755,124 @@ async def _render_history(
         context,
         history_text(rows, page, total_pages, totals, context),
         history_keyboard(items, page, total_pages),
+    )
+
+
+# ---------------------------------------------------------------------------
+# فاز ۳: «📺 انیمه‌های این فصل» — عنوان‌های درحال پخش به تفکیک روز پخش
+# ---------------------------------------------------------------------------
+def season_days_keyboard() -> InlineKeyboardMarkup:
+    rows = []
+    labels = list(AIRING_DAYS) + ["🕐 زمان پخش مشخص نیست"]
+    for idx in range(0, 8, 2):
+        row = []
+        for j in (idx, idx + 1):
+            row.append(
+                ib(
+                    labels[j],
+                    callback_data=f"yuna:season_day:{j}:0",
+                    style="primary",
+                )
+            )
+        rows.append(row)
+    rows += _back_rows()
+    return InlineKeyboardMarkup(rows)
+
+
+def _season_title_label(row: Dict[str, Any]) -> str:
+    label = str(row.get("anime_name") or "")
+    season = str(row.get("season_num") or "").strip()
+    part = str(row.get("part_num") or "").strip()
+    if season:
+        label += f" — فصل {season}"
+    if part:
+        label += f" پارت {part}" if season else f" — پارت {part}"
+    return label
+
+
+def season_day_text(
+    rows_page: List[Dict[str, Any]],
+    page: int,
+    total_pages: int,
+    total: int,
+    day_label: str,
+    context,
+) -> str:
+    lines = [
+        f"📺 انیمه‌های {day_label} این فصل:",
+        "",
+    ]
+    if not rows_page:
+        lines.append(
+            pick_text("season_day_empty", context)
+            or "برای این روز هنوز انیمه‌ای ثبت نشده 🌿"
+        )
+        return "\n".join(lines)
+    base = page * SEASON_PAGE_SIZE
+    for offset, row in enumerate(rows_page):
+        lines.append(f"{base + offset + 1}. {row.get('anime_name') or ''}")
+        season = str(row.get("season_num") or "").strip()
+        part = str(row.get("part_num") or "").strip()
+        meta = []
+        if season:
+            meta.append(f"فصل {season}")
+        if part:
+            meta.append(f"پارت {part}")
+        if meta:
+            lines.append(f"   {' • '.join(meta)}")
+    lines += ["", f"📄 صفحه {page + 1} از {total_pages} • {total} عنوان"]
+    return "\n".join(lines)
+
+
+def season_day_keyboard(
+    rows_page: List[Dict[str, Any]],
+    page: int,
+    total_pages: int,
+    day_idx: int,
+) -> InlineKeyboardMarkup:
+    rows = []
+    for row in rows_page:
+        rows.append(
+            [
+                ib(
+                    _short_title(_season_title_label(row)),
+                    callback_data=f"yuna:season_open:{row.get('id')}",
+                    style="primary",
+                )
+            ]
+        )
+    rows += _nav_rows(page, total_pages, f"yuna:season_day:{day_idx}")
+    rows.append(
+        [ib("📺 همهٔ روزها", callback_data="yuna:season", style="primary")]
+    )
+    rows += _back_rows()
+    return InlineKeyboardMarkup(rows)
+
+
+def _short_title(text: str, limit: int = 40) -> str:
+    text = str(text or "")
+    return text[: limit - 1] + "…" if len(text) > limit else text
+
+
+async def _render_season_day(
+    update: Update,
+    context,
+    day_idx: int,
+    page: int = 0,
+) -> None:
+    day_idx = min(max(0, int(day_idx)), 7)
+    day_label = AIRING_DAYS[day_idx] if day_idx < 7 else "زمان پخش مشخص نیست"
+    day_value = AIRING_DAYS[day_idx] if day_idx < 7 else ""
+    rows = db.get_ongoing_by_airing_day(day_value)
+    total = len(rows)
+    total_pages = max(1, (total + SEASON_PAGE_SIZE - 1) // SEASON_PAGE_SIZE)
+    page = min(max(0, page), total_pages - 1)
+    rows_page = rows[page * SEASON_PAGE_SIZE:(page + 1) * SEASON_PAGE_SIZE]
+    await _show(
+        update,
+        context,
+        season_day_text(rows_page, page, total_pages, total, day_label, context),
+        season_day_keyboard(rows_page, page, total_pages, day_idx),
     )
 
 
@@ -1705,6 +1826,55 @@ async def handle_yuna_callback(
             )
         except TelegramError as err:
             logger.info("حذف دکمه‌ی ارسال غافلگیری ممکن نشد: %s", err)
+        return
+
+    # --- انیمه‌های این فصل (فاز ۳: روزهای پخش) ---
+    if data == "yuna:season":
+        await query.answer()
+        await _show(
+            update,
+            context,
+            pick_text("season_days_hint", context)
+            or "📺 یه روز رو انتخاب کن تا انیمه‌های اون روز رو نشونت بدم 🌿",
+            season_days_keyboard(),
+        )
+        return
+
+    if data.startswith("yuna:season_day:"):
+        await query.answer()
+        try:
+            day_idx = int(parts[2]) if len(parts) > 2 else 7
+        except ValueError:
+            day_idx = 7
+        try:
+            page = int(parts[3]) if len(parts) > 3 else 0
+        except ValueError:
+            page = 0
+        await _render_season_day(update, context, day_idx, page)
+        return
+
+    if data.startswith("yuna:season_open:"):
+        try:
+            anime_id = int(parts[2]) if len(parts) > 2 else 0
+        except ValueError:
+            anime_id = 0
+        row = db.get_ongoing_anime(anime_id) if anime_id else None
+        if not row or (row.get("status") or "active") != "active":
+            await query.answer(
+                "❌ این عنوان دیگر در دسترس نیست.", show_alert=True
+            )
+            return
+        await query.answer()
+        # نوع گروه (سریالی/سینمایی) از لینک‌های همین سه‌تایی (الگوی og_group_link)
+        gtype = "سریالی"
+        for g in db.get_upload_groups(row["anime_name"]):
+            if (
+                (g.get("season_num") or "") == (row.get("season_num") or "")
+                and (g.get("part_num") or "") == (row.get("part_num") or "")
+            ):
+                gtype = g.get("anime_type") or gtype
+                break
+        await _open_group(update, context, {**row, "anime_type": gtype})
         return
 
     # --- پیام‌های گاه‌به‌گاه روشن/خاموش ---
