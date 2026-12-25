@@ -11,7 +11,7 @@
 
 import re  # R52: format_quality
 
-BOT_VERSION = "1.22.0"
+BOT_VERSION = "1.23.0"
 BOT_VERSION_DATE = "2026-12-23"
 
 

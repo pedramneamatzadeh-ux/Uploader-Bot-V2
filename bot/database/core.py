@@ -235,6 +235,7 @@ class CoreMixin:
                     share_code TEXT NOT NULL UNIQUE,
                     status TEXT NOT NULL DEFAULT 'active',
                     panel_split INTEGER NOT NULL DEFAULT 0,
+                    is_family INTEGER NOT NULL DEFAULT 0,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
@@ -453,6 +454,23 @@ class CoreMixin:
                 (
                     "ALTER TABLE users "
                     "ADD COLUMN ongoing_notifications INTEGER DEFAULT 1"
+                ),
+                # فاز ۵: پرچم «خانوادگی» روی لینک فصل + آمار بازی حدس کاربر
+                (
+                    "ALTER TABLE group_links "
+                    "ADD COLUMN is_family INTEGER NOT NULL DEFAULT 0"
+                ),
+                (
+                    "ALTER TABLE users "
+                    "ADD COLUMN guess_score INTEGER DEFAULT 0"
+                ),
+                (
+                    "ALTER TABLE users "
+                    "ADD COLUMN guess_streak INTEGER DEFAULT 0"
+                ),
+                (
+                    "ALTER TABLE users "
+                    "ADD COLUMN guess_best INTEGER DEFAULT 0"
                 ),
             )
 

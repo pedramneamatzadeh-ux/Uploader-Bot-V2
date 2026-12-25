@@ -31,6 +31,10 @@ from ..utils import (
 
 logger = logging.getLogger(__name__)
 
+# فاز ۵: آستانهٔ هشدار خرابی پرتکرار (گزارش سوم در پنجرهٔ اخیر)
+REPORT_ALERT_THRESHOLD = 3
+REPORT_ALERT_WINDOW_MINUTES = 30
+
 
 async def start(
     update: Update,
@@ -569,6 +573,37 @@ async def _notify_admins_report(
             await context.bot.send_message(admin_id, note)
         except TelegramError:
             logger.debug("اطلاع گزارش به %s نرسید", admin_id)
+
+    # فاز ۵: گزارش هوشمند خرابی — رسیدن به آستانه در بازهٔ کوتاه ⇒
+    # هشدار ویژه (فقط دقیقاً در لحظهٔ رسیدن به آستانه، تا اسپم نشود)
+    if created and report.get("session_id"):
+        try:
+            recent = db.count_recent_reports(
+                report["session_id"], REPORT_ALERT_WINDOW_MINUTES
+            )
+        except Exception:  # noqa: BLE001 — هشدار نباید گزارش را بشکند
+            logger.debug("شمارش گزارش‌های اخیر ناموفق بود", exc_info=True)
+            recent = 0
+        if recent == REPORT_ALERT_THRESHOLD:
+            upload = db.get_upload(report["session_id"]) or {}
+            alert = (
+                "🚨 هشدار خرابی پرتکرار!\n\n"
+                f"یک فایل در {REPORT_ALERT_WINDOW_MINUTES} دقیقهٔ اخیر "
+                f"{recent} بار گزارش شده است؛ احتمالاً خراب است.\n\n"
+                f"{_report_details_text(report)}\n\n"
+                f"🎬 {upload.get('anime_name') or '؟'}"
+                f" | کیفیت: {upload.get('quality') or '؟'}"
+                f" | قسمت: {upload.get('episode_range') or '؟'}"
+            )
+            for admin_id in dict.fromkeys(
+                [config.OWNER_ID] + list(config.ADMIN_IDS or [])
+            ):
+                if not admin_id:
+                    continue
+                try:
+                    await context.bot.send_message(admin_id, alert)
+                except TelegramError:
+                    logger.debug("هشدار خرابی به %s نرسید", admin_id)
 
 
 async def receive_report_detail(

@@ -413,6 +413,26 @@ class UsersMixin:
                 "SELECT COUNT(*) FROM reports"
             ).fetchone()[0]
 
+    def count_recent_reports(
+        self,
+        session_id: str,
+        minutes: int = 30,
+    ) -> int:
+        """فاز ۵: تعداد گزارش‌های یک فایل در بازهٔ اخیر (هشدار خرابی).
+
+        وضعیت مهم نیست: گزارش بسته‌شده هم در پنجره شمرده می‌شود تا
+        موج خرابیِ تکرارشونده دیده شود."""
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*) FROM reports
+                WHERE session_id = ?
+                  AND created_at >= datetime('now', ?)
+                """,
+                (str(session_id), f"-{int(minutes)} minutes"),
+            ).fetchone()
+        return int(row[0]) if row else 0
+
     def add_report_detail(self, report_id: int, text: str) -> bool:
         """R35: افزودن «توضیح دقیق‌تر» به همان گزارش (بدون رکورد جدید).
 

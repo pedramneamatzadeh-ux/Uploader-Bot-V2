@@ -6,7 +6,8 @@
 """
 
 import logging
-from typing import Any, Dict, Optional
+import random
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,38 @@ class SummariesMixin:
                     (anime_name, season_num or ""),
                 ).fetchone()
             return dict(row) if row else None
+
+    def get_game_round(self) -> Optional[Dict[str, Any]]:
+        """فاز ۵: یک دور بازی حدس انیمه از روی خلاصه‌های ثبت‌شده.
+
+        خروجی: {"summary": ردیف خلاصه، "options": ۴ اسم به‌هم‌ریخته،
+        "answer": اسم درست} — اگر داده کافی نباشد (کمتر از ۴ عنوان
+        یکتا یا خلاصهٔ خالی) None."""
+        with self.connect() as connection:
+            row = connection.execute(
+                f"SELECT {_SELECT_COLS} FROM season_summaries "
+                "WHERE COALESCE(summary_text, '') != '' "
+                "ORDER BY RANDOM() LIMIT 1"
+            ).fetchone()
+            if not row:
+                return None
+            others = connection.execute(
+                "SELECT DISTINCT anime_name FROM season_summaries "
+                "WHERE anime_name != ? "
+                "ORDER BY RANDOM() LIMIT 3",
+                (row["anime_name"],),
+            ).fetchall()
+        if len(others) < 3:
+            return None
+        options: List[str] = [row["anime_name"]] + [
+            r["anime_name"] for r in others
+        ]
+        random.shuffle(options)
+        return {
+            "summary": dict(row),
+            "options": options,
+            "answer": row["anime_name"],
+        }
 
     def count_season_summaries(self) -> int:
         """شمار کل رکوردهای خلاصهٔ داستان (R15: کارت آمار دیتابیس)."""
