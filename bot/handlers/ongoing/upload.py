@@ -1,5 +1,6 @@
 """فلوی آپلود از بخش درحال پخش."""
 
+import asyncio
 import logging
 import sqlite3
 import uuid
@@ -67,6 +68,9 @@ from ...utils import (
 
 from .cancel import handle_ongoing_text_cancel
 from .views import show_ongoing_anime_list
+
+# فاز ۴: اعلان قسمت جدید به دنبال‌کننده‌ها (در سرویس یونا تعریف شده)
+from ...services.yuna_panel import notify_new_episode
 
 logger = logging.getLogger(__name__)
 
@@ -756,6 +760,7 @@ async def confirm_ongoing_upload(
 
     # R26: لینک پایدار همین فصل/پارت
     group_link_text = ""
+    group_url = ""
     try:
         group_link = db.get_or_create_group_link(
             upload["anime_name"],
@@ -835,6 +840,21 @@ async def confirm_ongoing_upload(
         ),
         parse_mode="HTML",
     )
+
+    # فاز ۴: اعلان قسمت جدید به دنبال‌کننده‌های همین عنوان (پس‌زبانه؛
+    # پاسخ آپلود منتظر ارسال‌ها نمی‌ماند، با فاصلهٔ ۱ ثانیه بین پیام‌ها)
+    ongoing_id = upload.get("ongoing_anime_id")
+    if ongoing_id:
+        asyncio.create_task(
+            notify_new_episode(
+                context.bot,
+                context,
+                int(ongoing_id),
+                anime_name,
+                episode_range,
+                group_url or None,
+            )
+        )
 
     await go_to_ongoing_list(context, query.message.chat_id)
     return ONGOING_LIST
