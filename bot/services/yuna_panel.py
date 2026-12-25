@@ -373,6 +373,8 @@ def favorites_text(
     lines = [title, "─" * 26]
     start = page * FAVORITES_PAGE_SIZE
     for offset, row in enumerate(rows):
+        if offset:
+            lines.append("")  # فاصله‌ی خالی بین آیتم‌ها (درخواست مالک)
         lines.append(f"{start + offset + 1}. 🎬 {_title(row)}")
         if row.get("created_at"):
             lines.append(f"   🕘 از {fmt_tehran(row.get('created_at'))}")
