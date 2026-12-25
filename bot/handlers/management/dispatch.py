@@ -70,6 +70,7 @@ from .extras import (
 )
 from .groups import show_group_list
 from .list_l1 import show_link_list
+from .more import more_group, more_state, show_more_settings
 from .qualities import show_quality_list
 from .refresh import _refresh_current
 from .summary import handle_summary_callback
@@ -138,6 +139,7 @@ async def _dispatch_management(
         "waiting_for_input",
         "aq_waiting",
         "aq_quality",
+        "merge_waiting",
     ):
         context.user_data.pop(key, None)
 
@@ -513,6 +515,124 @@ async def _dispatch_management(
         )
         await query.answer(toast)
         return await _refresh_current(chat_id, context, manage)
+
+    # --- تنظیمات بیشتر گروه: خانوادگی / بلوری / بازه‌ای‌کردن ---
+    if data == "mg_more":
+        if manage.get("level") == 4 and manage.get("is_cinema"):
+            manage["more_host"] = "qualities"
+        elif manage.get("level") == 3:
+            manage["more_host"] = "episodes"
+        else:
+            manage.setdefault("more_host", "episodes")
+        context.user_data["manage"] = manage
+        await show_more_settings(chat_id, context)
+        return more_state(manage)
+
+    if data == "mg_more_back":
+        manage.pop("in_more", None)
+        context.user_data["manage"] = manage
+        if more_state(manage) == MANAGE_QUALITIES:
+            await show_quality_list(chat_id, context)
+            return MANAGE_QUALITIES
+        await show_episode_list(chat_id, context)
+        return MANAGE_EPISODES
+
+    if data == "mg_more_family":
+        name, season, part, group_type, _is_cinema = more_group(manage)
+        if not name:
+            await query.answer(
+                "❌ ابتدا یک فصل/پارت را انتخاب کن.", show_alert=True
+            )
+            return more_state(manage)
+        current = db.group_is_family_for(name, season, part, group_type)
+        db.set_group_family(name, season, part, group_type, not current)
+        await query.answer(
+            "👨‍👩‍👧 گروه خانوادگی شد."
+            if not current
+            else "👨‍👩‍👧 علامت خانوادگی برداشته شد."
+        )
+        await show_more_settings(chat_id, context)
+        return more_state(manage)
+
+    if data == "mg_more_bluray":
+        name, season, part, _group_type, _is_cinema = more_group(manage)
+        if not name:
+            await query.answer(
+                "❌ ابتدا یک فصل/پارت را انتخاب کن.", show_alert=True
+            )
+            return more_state(manage)
+        current = db.get_group_bluray(name, season, part)
+        new_value = 0 if current else 1
+        changed = db.set_group_bluray(name, season, part, new_value)
+        await query.answer(
+            f"🖨 بلوری شد — {changed} لینک"
+            if new_value
+            else f"🖨 بلوری حذف شد — {changed} لینک"
+        )
+        await show_more_settings(chat_id, context)
+        return more_state(manage)
+
+    if data == "mg_more_merge":
+        name, season, part, _group_type, is_cinema = more_group(manage)
+        if not name or is_cinema:
+            await query.answer(
+                "❌ بازه‌ای‌کردن فقط برای قسمت‌های یک فصل است.",
+                show_alert=True,
+            )
+            return more_state(manage)
+        display = manage.get("display_name") or name
+        label = _group_label(season, part, False)
+        await query.edit_message_text(
+            "🔗 بازه‌ای کردن قسمت‌های تکی\n\n"
+            f"🎬 {display} | {label}\n\n"
+            "محدودهٔ قسمت‌هایی را که می‌خواهی جمع کنی وارد کن؛ مثلاً: 1-12\n\n"
+            "• هر کیفیت جدا یکی می‌شود (قسمت‌های تکیِ همان کیفیت ← یک لینک بازه‌ای).\n"
+            "• فقط وقتی همهٔ قسمت‌های محدوده به‌صورت تکی موجود باشند.\n\n"
+            "برای لغو، دکمهٔ «◀️ بازگشت» را بزن.",
+            reply_markup=InlineKeyboardMarkup(
+                [[ib("◀️ بازگشت", callback_data="mg_more")]]
+            ),
+        )
+        context.user_data["merge_waiting"] = True
+        await query.answer()
+        return MANAGE_EDIT
+
+    if data == "mg_merge_confirm":
+        name, season, part, group_type, _is_cinema = more_group(manage)
+        episodes = manage.get("merge_episodes") or []
+        if not name or not episodes:
+            await query.answer("❌ عملیات نامعتبر است.", show_alert=True)
+            await show_more_settings(chat_id, context)
+            return more_state(manage)
+        res = db.merge_single_episodes(
+            name, season, part, episodes, apply=True
+        )
+        if not res["ok"]:
+            await query.answer(
+                "❌ بازه‌ای‌کردن انجام نشد؛ محدوده را دوباره بررسی کن.",
+                show_alert=True,
+            )
+            await show_more_settings(chat_id, context)
+            return more_state(manage)
+        manage.pop("merge_episodes", None)
+        manage.pop("in_more", None)
+        manage["more_host"] = "episodes"
+        entries = db.get_episode_entries(
+            name, season, part, anime_type=group_type
+        )
+        entries.sort(key=_episode_sort_key)
+        manage["l3"] = entries
+        manage["level"] = 3
+        manage["ep_page"] = 0
+        manage.pop("episode", None)
+        manage.pop("l4", None)
+        context.user_data["manage"] = manage
+        await query.answer(
+            f"🔗 بازه‌ای شد: {res['merged_buckets']} کیفیت جمع شد و "
+            f"{res['removed_links']} لینک تکی یکی شد."
+        )
+        await show_episode_list(chat_id, context)
+        return MANAGE_EPISODES
 
     if data.startswith("mg_sum"):
         return await handle_summary_callback(context, manage, query, data)

@@ -211,21 +211,13 @@ async def show_episode_list(
         ]
     )
 
-    # B20: تاگل بلوری گروهی (همهٔ لینک‌های این فصل/پارت/سینمایی)
-    _bluray_on = db.get_group_bluray(
-        manage.get("name") or "",
-        manage.get("season") or "",
-        manage.get("part") or "",
-    )
+    # تنظیمات گروهی (خانوادگی/بلوری/بازه‌ای‌کردن قسمت‌های تکی) در
+    # صفحهٔ «تنظیمات بیشتر» جمع شده است تا این صفحه شلوغ نشود.
     keyboard.append(
         [
             ib(
-                (
-                    "🖨 بلوری: ✅ هست"
-                    if _bluray_on
-                    else "🖨 بلوری: ❌ نیست"
-                ),
-                callback_data="mg_bluray",
+                "⚙️ تنظیمات بیشتر",
+                callback_data="mg_more",
                 style="primary",
             )
         ]

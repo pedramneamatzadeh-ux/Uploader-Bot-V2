@@ -155,27 +155,39 @@ async def show_quality_list(
                 )
             ]
         )
-
-    # B22: تاگل بلوری — دامنه فقط اپیزود انتخاب‌شده (سینمایی: کل فیلم)
-    _bluray_on = db.get_group_bluray(
-        manage.get("name") or "",
-        manage.get("season") or "",
-        manage.get("part") or "",
-        episode_range=manage.get("episode"),
-    )
-    keyboard.append(
-        [
-            ib(
-                (
-                    "🖨 بلوری: ✅ هست"
-                    if _bluray_on
-                    else "🖨 بلوری: ❌ نیست"
-                ),
-                callback_data="mg_bluray_ep",
-                style="primary",
-            )
-        ]
-    )
+        # تنظیمات گروهی (خانوادگی/بلوری) در صفحهٔ «تنظیمات بیشتر»؛
+        # سینمایی صفحهٔ قسمت ندارد و میزبان این صفحه همین‌جاست.
+        # برای سینمایی دامنهٔ بلوری کل فیلم بود (episode=None).
+        keyboard.append(
+            [
+                ib(
+                    "⚙️ تنظیمات بیشتر",
+                    callback_data="mg_more",
+                    style="primary",
+                )
+            ]
+        )
+    else:
+        # B22: تاگل بلوری — دامنه فقط اپیزود انتخاب‌شده
+        _bluray_on = db.get_group_bluray(
+            manage.get("name") or "",
+            manage.get("season") or "",
+            manage.get("part") or "",
+            episode_range=manage.get("episode"),
+        )
+        keyboard.append(
+            [
+                ib(
+                    (
+                        "🖨 بلوری: ✅ هست"
+                        if _bluray_on
+                        else "🖨 بلوری: ❌ نیست"
+                    ),
+                    callback_data="mg_bluray_ep",
+                    style="primary",
+                )
+            ]
+        )
 
     if is_cinema:
         # R16: اسم‌های جستجوی اضافی — فقط همین سینمایی (سینمایی

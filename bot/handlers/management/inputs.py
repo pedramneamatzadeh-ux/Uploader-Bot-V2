@@ -27,12 +27,14 @@ from ...keyboards import (
     build_add_quality_keyboard,
     build_pagination_row,
     build_quality_edit_keyboard,
+    ib,
     main_menu_for,
 )
 from ...utils import (
     build_download_link,
     clear_forward_range,
     fmt_tehran,
+    format_quality,
     forward_range_step,
     forwarded_channel_message_id,
     get_database_name,
@@ -43,6 +45,7 @@ from ...utils import (
     normalize_digits,
     normalize_id_list_text,
     normalize_optional_text,
+    parse_id_list,
     parse_range,
     safe_edit_or_send,
     total_pages,
@@ -51,11 +54,12 @@ from ...utils import (
     validate_episode_input,
 )
 
-from .common import _manage, _recalc_manage_group
+from .common import _group_label, _manage, _recalc_manage_group
 from .detail import show_link_detail
 from .extras import jump_to_extra_hit
 from .groups import show_group_list
 from .list_l1 import show_link_list
+from .more import more_group, more_state, show_more_settings
 from .qualities import show_quality_list
 from .refresh import _refresh_current
 
@@ -120,6 +124,147 @@ async def handle_edit_input(
             return MANAGE_EDIT
         clear_forward_range(context, "manage_edit")
         text = update.message.text.strip()
+
+    # --- بازه‌ای کردن قسمت‌های تکی (تنظیمات بیشترِ گروه) ---
+    if context.user_data.get("merge_waiting"):
+        if text.lower() == "/cancel":
+            context.user_data.pop("merge_waiting", None)
+            await update.message.reply_text("❌ بازه‌ای‌کردن لغو شد.")
+            await show_more_settings(chat_id, context)
+            return more_state(manage)
+
+        clean = normalize_digits(text).strip()
+        episodes = parse_id_list(clean, allow_zero=True)
+        if not episodes or len(episodes) < 2:
+            await update.message.reply_text(
+                "❌ محدوده معتبر نیست. مثلاً بنویس: 1-12\n"
+                "دوباره وارد کن یا دکمهٔ «◀️ بازگشت» را بزن."
+            )
+            return MANAGE_EDIT
+        episodes = sorted(set(episodes))
+
+        name, season, part, _group_type, _is_cinema = more_group(manage)
+        if not name:
+            context.user_data.pop("merge_waiting", None)
+            await update.message.reply_text("❌ ابتدا یک فصل/پارت را انتخاب کن.")
+            await show_link_list(chat_id, context, manage.get("page", 0))
+            return MANAGE_LIST
+
+        res = db.merge_single_episodes(name, season, part, episodes)
+        display = manage.get("display_name") or name
+        label = _group_label(season, part, False)
+        context.user_data.pop("merge_waiting", None)
+
+        def _skip_reason(item: dict) -> str:
+            reasons = []
+            if item.get("missing"):
+                reasons.append(
+                    "قسمت تکیِ "
+                    + "، ".join(str(e) for e in item["missing"])
+                    + " پیدا نشد"
+                )
+            if item.get("covered"):
+                reasons.append(
+                    "قسمت "
+                    + "، ".join(str(e) for e in item["covered"])
+                    + " از قبل بازه‌ای است"
+                )
+            if item.get("duplicate"):
+                reasons.append(
+                    "قسمت "
+                    + "، ".join(str(e) for e in item["duplicate"])
+                    + " چند لینک تکی دارد"
+                )
+            if item.get("duplicate_messages"):
+                reasons.append("پیام کانال تکراری دارد")
+            if item.get("no_message_episodes"):
+                reasons.append("لینک بدون پیام کانال دارد")
+            return "؛ ".join(reasons) or "واجد شرایط نیست"
+
+        if not res["ok"]:
+            lines = [
+                "❌ بازه‌ای‌کردن ممکن نیست:",
+                "",
+                f"🎬 {display} | {label}",
+                f"📺 محدوده: {res.get('episode_range') or clean}",
+                "",
+            ]
+            for item in res.get("skipped") or []:
+                lines.append(
+                    f"• {format_quality(item.get('quality') or 'نامشخص')}: "
+                    f"❌ {_skip_reason(item)}"
+                )
+            if not res.get("skipped"):
+                lines.append(
+                    "در این فصل برای این محدوده لینک تکیِ کاملی پیدا نشد."
+                )
+            lines.append("\nهیچ تغییری نکرد.")
+            new_id = await safe_edit_or_send(
+                context,
+                chat_id,
+                "\n".join(lines),
+                InlineKeyboardMarkup(
+                    [[ib("◀️ بازگشت به تنظیمات بیشتر", callback_data="mg_more")]]
+                ),
+                manage.get("list_message_id"),
+            )
+            manage["list_message_id"] = new_id
+            context.user_data["manage"] = manage
+            await update.message.reply_text(
+                "❌ بازه‌ای‌کردن ممکن نیست؛ جزئیات روی پیام پنل آمد."
+            )
+            return more_state(manage)
+
+        manage["merge_episodes"] = episodes
+        context.user_data["manage"] = manage
+        lines = [
+            "🔗 بازه‌ای کردن قسمت‌های تکی — پیش‌نمایش:",
+            "",
+            f"🎬 {display} | {label}",
+            f"📺 محدوده: {res['episode_range']}",
+            "",
+        ]
+        for bucket in res["buckets"]:
+            bluray_note = " 🖨 بلوری" if bucket.get("bluray") else ""
+            lines.append(
+                f"• {format_quality(bucket.get('quality') or 'نامشخص')}{bluray_note}: "
+                f"{len(bucket['sessions'])} لینک تکی ← یک لینک بازه‌ای"
+            )
+        for item in res.get("skipped") or []:
+            lines.append(
+                f"• {format_quality(item.get('quality') or 'نامشخص')}: "
+                f"❌ {_skip_reason(item)} — این کیفیت دست نمی‌خورد"
+            )
+        lines += [
+            "",
+            f"جمع: {res['merged_buckets']} کیفیت بازه‌ای می‌شود و "
+            f"{res['removed_links']} لینک تکی حذف می‌شود.",
+            "📥 دانلودها و گزارش‌های لینک‌های تکی (جز قسمت اول) به لینک "
+            "قسمت اول منتقل می‌شود.",
+            "🔗 لینک فصل تغییری نمی‌کند.",
+        ]
+        new_id = await safe_edit_or_send(
+            context,
+            chat_id,
+            "\n".join(lines),
+            InlineKeyboardMarkup(
+                [
+                    [
+                        ib(
+                            "✅ بله، بازه‌ای کن",
+                            callback_data="mg_merge_confirm",
+                            style="success",
+                        ),
+                        ib("◀️ بازگشت", callback_data="mg_more"),
+                    ]
+                ]
+            ),
+            manage.get("list_message_id"),
+        )
+        manage["list_message_id"] = new_id
+        context.user_data["manage"] = manage
+        await update.message.reply_text("🔗 پیش‌نمایش آماده است؛ روی پیام پنل تأیید کن.")
+        return more_state(manage)
 
     # --- تغییر نام انیمه (ظاهری/واقعی) — مرحله ۵ج ---
     rename_mode = context.user_data.get("rename_waiting")

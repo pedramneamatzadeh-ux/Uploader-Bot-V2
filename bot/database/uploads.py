@@ -461,6 +461,238 @@ class UploadsMixin:
 
             return result
 
+    def merge_single_episodes(
+        self,
+        anime_name: str,
+        season_num: Optional[str],
+        part_num: Optional[str],
+        episodes: List[int],
+        apply: bool = False,
+    ) -> Dict[str, Any]:
+        """معکوسِ تکی‌کردن: جمع‌کردن لینک‌های تک‌قسمتی در یک بازه.
+
+        دامنه همان نام+فصل+پارت است (مثل پنل فصل و تاگل بلوری) و
+        جمع‌شدن **به‌تفکیک کیفیت + کانال (دیتابیس) + بلوری** انجام
+        می‌شود تا کیفیت‌ها و دیتابیس‌های هم‌فصل با هم قاطی نشوند.
+        هر باکت وقتی واجد شرایط است که برای **همه** قسمت‌های خواسته‌شده
+        دقیقاً یک لینک تک‌قسمتی داشته باشد، هیچ بازهٔ چندقسمتیِ پوشاننده
+        قسمت‌های خواسته‌شده و هیچ پیام کانال تکراری در کار نباشد.
+
+        با `apply=True`: لینک قسمت اول (کوچک‌ترین قسمت) می‌ماند و بازهٔ
+        قسمت‌ها و پیام‌ها رویش نوشته می‌شود؛ بقیه لینک‌های تکی حذف
+        می‌شوند ولی دانلودها و گزارش‌هایشان به لینک بازمانده منتقل
+        می‌شود تا آمار و سابقه از بین نرود (نام ظاهریِ لینک‌محورِ
+        لینک‌های حذف‌شده cascade حذف می‌شود). اگر هرکدام از لینک‌های
+        باکت فعال باشد، لینک بازماندهٔ بازه‌ای هم فعال می‌شود.
+
+        خروجی: {ok, reason, episodes, episode_range,
+        buckets:[{quality, channel_chat_id, bluray, survivor,
+        sessions, messages, channel_msg_range}], skipped:[...],
+        merged_buckets, removed_links}
+        """
+        from ..utils import parse_id_list
+
+        def _compress(ids: List[int]) -> str:
+            if not ids:
+                return ""
+            runs: List[str] = []
+            start = prev = ids[0]
+            for value in ids[1:]:
+                if value == prev + 1:
+                    prev = value
+                    continue
+                runs.append(f"{start}-{prev}" if prev > start else str(start))
+                start = prev = value
+            runs.append(f"{start}-{prev}" if prev > start else str(start))
+            return ",".join(runs)
+
+        wanted = sorted({int(e) for e in (episodes or [])})
+        base: Dict[str, Any] = {
+            "episodes": wanted,
+            "episode_range": _compress(wanted),
+            "buckets": [],
+            "skipped": [],
+            "merged_buckets": 0,
+            "removed_links": 0,
+        }
+        if len(wanted) < 2:
+            return {**base, "ok": False, "reason": "invalid_episodes"}
+
+        with self.connect() as connection:
+            rows = [
+                dict(row)
+                for row in connection.execute(
+                    """
+                    SELECT * FROM uploads
+                    WHERE
+                        anime_name = ?
+                        AND COALESCE(season_num, '') = COALESCE(?, '')
+                        AND COALESCE(part_num, '') = COALESCE(?, '')
+                    """,
+                    (anime_name, season_num, part_num),
+                ).fetchall()
+            ]
+            if not rows:
+                return {**base, "ok": False, "reason": "no_rows"}
+
+            # باکت‌بندی: (کیفیت، کانال، بلوری) — ترتیب اولین ظهور حفظ شود
+            buckets_map: Dict[tuple, List[dict]] = {}
+            for row in rows:
+                key = (
+                    row.get("quality") or "",
+                    str(row.get("channel_chat_id") or ""),
+                    int(row.get("is_bluray") or 0),
+                )
+                buckets_map.setdefault(key, []).append(row)
+
+            for (quality, channel_chat_id, bluray), brows in buckets_map.items():
+                parsed = [
+                    (
+                        row,
+                        parse_id_list(
+                            row.get("episode_range") or "", allow_zero=True
+                        )
+                        or [],
+                    )
+                    for row in brows
+                ]
+                singles: Dict[int, dict] = {}
+                duplicates = set()
+                for row, eps in parsed:
+                    if len(eps) == 1:
+                        if eps[0] in singles:
+                            duplicates.add(eps[0])
+                        else:
+                            singles[eps[0]] = row
+                missing = [e for e in wanted if e not in singles]
+                duplicate = sorted(duplicates.intersection(wanted))
+                covered = sorted(
+                    {
+                        e
+                        for e in wanted
+                        for _row, eps in parsed
+                        if len(eps) > 1 and e in eps
+                    }
+                )
+                messages: List[int] = []
+                no_message_episodes: List[int] = []
+                for episode in wanted:
+                    single = singles.get(episode)
+                    if not single:
+                        continue
+                    msgs = (
+                        parse_id_list(single.get("channel_msg_range") or "")
+                        or []
+                    )
+                    if not msgs:
+                        no_message_episodes.append(episode)
+                    messages.extend(msgs)
+                duplicate_messages = len(messages) != len(set(messages))
+
+                if (
+                    missing
+                    or duplicate
+                    or covered
+                    or duplicate_messages
+                    or no_message_episodes
+                ):
+                    base["skipped"].append(
+                        {
+                            "quality": quality,
+                            "channel_chat_id": channel_chat_id,
+                            "bluray": bluray,
+                            "missing": missing,
+                            "duplicate": duplicate,
+                            "covered": covered,
+                            "duplicate_messages": duplicate_messages,
+                            "no_message_episodes": no_message_episodes,
+                        }
+                    )
+                    continue
+
+                ordered = [singles[e] for e in wanted]
+                base["buckets"].append(
+                    {
+                        "quality": quality,
+                        "channel_chat_id": channel_chat_id,
+                        "bluray": bluray,
+                        "survivor": ordered[0].get("session_id"),
+                        "sessions": [
+                            r.get("session_id") for r in ordered
+                        ],
+                        "messages": messages,
+                        "channel_msg_range": _compress(messages),
+                        "any_active": any(
+                            (r.get("status") or "active") == "active"
+                            for r in ordered
+                        ),
+                        "_ordered_rows": ordered,
+                    }
+                )
+
+            if not base["buckets"]:
+                return {**base, "ok": False, "reason": "no_eligible"}
+
+            base["merged_buckets"] = len(base["buckets"])
+            base["removed_links"] = sum(
+                len(b["sessions"]) - 1 for b in base["buckets"]
+            )
+            result = {**base, "ok": True, "reason": ""}
+            if not apply:
+                # ردیف‌های کامل فقط برای اجرای apply لازم‌اند
+                for bucket in result["buckets"]:
+                    bucket.pop("_ordered_rows", None)
+                return result
+
+            for bucket in base["buckets"]:
+                ordered = bucket.pop("_ordered_rows")
+                survivor = bucket["survivor"]
+                updates = "episode_range = ?, channel_msg_range = ?"
+                params: list = [
+                    base["episode_range"],
+                    bucket["channel_msg_range"],
+                ]
+                if bucket.get("any_active"):
+                    updates += ", status = 'active'"
+                params.append(survivor)
+                connection.execute(
+                    f"UPDATE uploads SET {updates} WHERE session_id = ?",
+                    tuple(params),
+                )
+                others = [r.get("session_id") for r in ordered[1:]]
+                if others:
+                    placeholders = ",".join("?" for _ in others)
+                    # سابقهٔ دانلود/گزارش لینک‌های ادغام‌شده حفظ شود
+                    connection.execute(
+                        f"""
+                        UPDATE downloads SET session_id = ?
+                        WHERE session_id IN ({placeholders})
+                        """,
+                        (survivor, *others),
+                    )
+                    connection.execute(
+                        f"""
+                        UPDATE reports SET session_id = ?
+                        WHERE session_id IN ({placeholders})
+                        """,
+                        (survivor, *others),
+                    )
+                    connection.execute(
+                        f"""
+                        DELETE FROM anime_extra_names
+                        WHERE session_id IN ({placeholders})
+                        """,
+                        tuple(others),
+                    )
+                    connection.execute(
+                        f"""
+                        DELETE FROM uploads
+                        WHERE session_id IN ({placeholders})
+                        """,
+                        tuple(others),
+                    )
+            return result
+
     # ------------------------------------------------------------------
     # اتمام پخش برگشت‌پذیر (مرحله ۴ — R7)
     # کلید تطبیق: نام + فصل + پارت (تأکید کاربر: فقط همین سه‌تایی)
