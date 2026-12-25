@@ -141,6 +141,12 @@ async def show_ongoing_anime_list(
                 lines.append(
                     f"{idx}. {icon} {item['anime_name']} | فصل {season} | پارت {part}"
                 )
+            # ۲.۰.۱: آخرین قسمت آپلودشدهٔ همین عنوان هم همان‌جا دیده شود
+            last_ep = db.get_last_uploaded_episode(
+                item["anime_name"], item.get("season_num"), item.get("part_num")
+            )
+            if last_ep:
+                lines.append(f"   📺 آخرین قسمت آپلودشده: {last_ep}")
             short = item["anime_name"]
             if len(short) > 20:
                 short = short[:17] + "..."
@@ -292,6 +298,7 @@ async def show_ongoing_anime_detail(
         f"📊 وضعیت: {status_text}\n"
         f"⏳ پخش لینک‌ها: {'اتمام پخش 🏁' if is_finished else 'درحال پخش'}\n"
         f"📅 روز پخش: {item.get('airing_day') or 'مشخص نیست'}\n"
+        f"📺 آخرین قسمت آپلودشده: {db.get_last_uploaded_episode(triple_name, triple_season, triple_part) or '—'}\n"
         f"👤 ثبت‌کننده: {item['admin_id']}\n"
         f"📅 ایجاد: {fmt_tehran(item['created_at'])}\n"
         f"♻️ بروزرسانی: {fmt_tehran(item['updated_at'])}"

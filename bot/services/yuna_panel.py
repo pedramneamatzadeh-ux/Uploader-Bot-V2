@@ -1549,8 +1549,9 @@ def _proactive_sticker_category() -> Optional[str]:
     return "sleepy" if hour >= 23 or hour < 5 else None
 
 
-# فاز ۲: سهم پیام‌های گاه‌به‌گاهِ «پیشنهاد پست ویژه» از کل گاه‌به‌گاه‌ها
-# (فقط وقتی پک فعالِ ندیده‌شده برای کاربر هست).
+# فاز ۲: سهم پیش‌فرضِ پیام‌های گاه‌به‌گاهِ «پیشنهاد پست ویژه» (فقط وقتی پک
+# فعالِ ندیده‌شده برای کاربر هست). از ۲.۰.۱ مالک می‌تواند از بخش پست‌های
+# ویژه در هاب یونا درصدش را عوض کند (featured_suggestion_percent).
 FEATURED_PROACTIVE_PROBABILITY = 0.4
 
 
@@ -1564,7 +1565,16 @@ def _featured_tip_payload(pack, context) -> Optional[tuple]:
     if not parts:
         return None
     first = parts[0]
-    intro = pick_text("featured_intro", context) or "یه پست قشنگ برات آوردم 📨"
+    # ۲.۰.۱: پیام پیشنهادِ اختصاصیِ خودِ پک (اگر ثبت شده، تصادفی یکی)
+    intro = ""
+    try:
+        pack_messages = db.get_featured_messages(int(pack["id"]))
+        if pack_messages:
+            intro = str(random.choice(pack_messages).get("text") or "")
+    except Exception:  # noqa: BLE001 — گاه‌به‌گاه نباید بشکند
+        logger.debug("خواندن پیام‌های پیشنهاد پک ناموفق بود", exc_info=True)
+    if not intro:
+        intro = pick_text("featured_intro", context) or "یه پست قشنگ برات آوردم 📨"
     lines = [
         intro,
         "",
@@ -1740,13 +1750,31 @@ async def send_yuna_tip(
         pack = db.pick_featured_pack_for_user(user_id)
     except Exception:  # noqa: BLE001 — نبود پک نباید گاه‌به‌گاه را بشکند
         logger.debug("انتخاب پک پست ویژه ناموفق بود", exc_info=True)
-    if pack and random.random() < FEATURED_PROACTIVE_PROBABILITY:
+    # ۲.۰.۱: درصد ارسال پیشنهاد از تنظیم مالک در بخش پست‌های ویژه (پیش‌فرض ۴۰٪)
+    try:
+        featured_probability = db.featured_suggestion_percent() / 100
+    except Exception:  # noqa: BLE001
+        featured_probability = FEATURED_PROACTIVE_PROBABILITY
+    if pack and random.random() < featured_probability:
         payload = _featured_tip_payload(pack, context)
         if payload:
-            await maybe_send_yuna_sticker(
-                bot, user_id, _proactive_sticker_category(),
-                probability=sticker_probability,
-            )
+            # ۲.۰.۱: استیکرِ خودِ پک (اگر دارد) همیشه همراه پیشنهاد می‌رود؛
+            # وگرنه همان استیکر عمومیِ گاه‌به‌گاه با درصد تنظیمات.
+            pack_sticker_sent = False
+            try:
+                pack_sticker_id = db.pick_featured_pack_sticker(int(pack["id"]))
+                if pack_sticker_id:
+                    await bot.send_sticker(user_id, pack_sticker_id)
+                    pack_sticker_sent = True
+            except TelegramError:
+                logger.debug("ارسال استیکر پک ویژه ناموفق بود", exc_info=True)
+            except Exception:  # noqa: BLE001
+                logger.debug("انتخاب استیکر پک ویژه ناموفق بود", exc_info=True)
+            if not pack_sticker_sent:
+                await maybe_send_yuna_sticker(
+                    bot, user_id, _proactive_sticker_category(),
+                    probability=sticker_probability,
+                )
             text, markup = payload
             try:
                 await bot.send_message(user_id, text, reply_markup=markup)
@@ -1956,7 +1984,15 @@ async def yuna_pending_text(
     """
     message = update.effective_message
     user = update.effective_user
-    if not message or not user or not (message.text or ""):
+    if not message or not user:
+        return
+    if not (message.text or ""):
+        # ۲.۰.۱: پیام استیکر فقط وقتی معنا دارد که پرامپت «افزودن استیکر
+        # به پکِ پست ویژه» منتظرش باشد؛ وگرنه مثل قبل بی‌صدا رد می‌شود.
+        if getattr(message, "sticker", None):
+            from .yuna_admin import handle_admin_pending_text
+
+            await handle_admin_pending_text(update, context)
         return
 
     # پرامپت لینکِ درخواستِ ادمین (فاز ب۳) اول بررسی می‌شود

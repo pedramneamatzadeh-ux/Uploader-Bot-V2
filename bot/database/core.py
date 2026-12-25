@@ -269,6 +269,44 @@ class CoreMixin:
                 CREATE INDEX IF NOT EXISTS idx_featured_parts_pack
                     ON featured_post_parts(pack_id, part_order);
 
+                -- ۲.۰.۱: پیام‌های پیشنهادِ اختصاصی هر پک (چندتا؛ تصادفی یکی
+                -- می‌رود) و استیکرهای هر پک در چند دسته (همراه پیشنهاد پک
+                -- یکی از استیکرها فرستاده می‌شود).
+                CREATE TABLE IF NOT EXISTS featured_pack_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    pack_id INTEGER NOT NULL
+                        REFERENCES featured_packs(id) ON DELETE CASCADE,
+                    text TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_featured_msgs_pack
+                    ON featured_pack_messages(pack_id, id);
+
+                CREATE TABLE IF NOT EXISTS featured_pack_sticker_categories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    pack_id INTEGER NOT NULL
+                        REFERENCES featured_packs(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS featured_pack_stickers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    category_id INTEGER NOT NULL
+                        REFERENCES featured_pack_sticker_categories(id)
+                        ON DELETE CASCADE,
+                    pack_id INTEGER NOT NULL
+                        REFERENCES featured_packs(id) ON DELETE CASCADE,
+                    file_id TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_featured_stickers_pack
+                    ON featured_pack_stickers(pack_id, category_id);
+                CREATE INDEX IF NOT EXISTS idx_featured_stcats_pack
+                    ON featured_pack_sticker_categories(pack_id, id);
+
                 -- فاز ۴: اشتراک اعلان قسمت جدید انیمه‌های درحال پخش
                 CREATE TABLE IF NOT EXISTS ongoing_subscriptions (
                     user_id INTEGER NOT NULL,

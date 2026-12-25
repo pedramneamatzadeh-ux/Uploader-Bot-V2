@@ -120,9 +120,13 @@ class FeaturedMixin:
                     COALESCE(p.status, 'active') AS status,
                     COALESCE(p.is_selected, 0) AS is_selected,
                     p.admin_id, p.created_at, p.updated_at,
-                    COUNT(pp.id) AS parts_count
+                    COUNT(DISTINCT pp.id) AS parts_count,
+                    COUNT(DISTINCT fm.id) AS messages_count,
+                    COUNT(DISTINCT fs.id) AS stickers_count
                 FROM featured_packs p
                 LEFT JOIN featured_post_parts pp ON pp.pack_id = p.id
+                LEFT JOIN featured_pack_messages fm ON fm.pack_id = p.id
+                LEFT JOIN featured_pack_stickers fs ON fs.pack_id = p.id
                 {where}
                 GROUP BY p.id
                 ORDER BY p.created_at DESC, p.id DESC
@@ -196,6 +200,19 @@ class FeaturedMixin:
     def delete_featured_pack(self, pack_id: int) -> bool:
         """حذف پک و پارت‌هایش (آبشاری با FK؛ صریح هم پاک می‌شود)."""
         with self.connect() as connection:
+            connection.execute(
+                "DELETE FROM featured_pack_stickers WHERE pack_id = ?",
+                (int(pack_id),),
+            )
+            connection.execute(
+                "DELETE FROM featured_pack_sticker_categories "
+                "WHERE pack_id = ?",
+                (int(pack_id),),
+            )
+            connection.execute(
+                "DELETE FROM featured_pack_messages WHERE pack_id = ?",
+                (int(pack_id),),
+            )
             connection.execute(
                 "DELETE FROM featured_post_parts WHERE pack_id = ?",
                 (int(pack_id),),
@@ -383,3 +400,243 @@ class FeaturedMixin:
                 tuple(params),
             ).fetchone()
         return dict(row) if row else None
+
+    # ------------------------------------------------------------------
+    # ۲.۰.۱: پیام‌های پیشنهاد و استیکرهای اختصاصی هر پک + درصد ارسال
+    # ------------------------------------------------------------------
+    def add_featured_message(self, pack_id: int, text: str) -> int:
+        """افزودن یک متن پیشنهاد تازه به پک؛ id برمی‌گردد (۰ در ناموفق)."""
+        text = str(text or "").strip()
+        if not text or not self.get_featured_pack(int(pack_id)):
+            return 0
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "INSERT INTO featured_pack_messages (pack_id, text) "
+                "VALUES (?, ?)",
+                (int(pack_id), text),
+            )
+            return int(cursor.lastrowid)
+
+    def get_featured_messages(self, pack_id: int) -> List[Dict[str, Any]]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT id, pack_id, text, created_at "
+                "FROM featured_pack_messages WHERE pack_id = ? "
+                "ORDER BY id ASC",
+                (int(pack_id),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_featured_message(self, message_id: int) -> Optional[Dict[str, Any]]:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT id, pack_id, text, created_at "
+                "FROM featured_pack_messages WHERE id = ?",
+                (int(message_id),),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def delete_featured_message(self, message_id: int) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM featured_pack_messages WHERE id = ?",
+                (int(message_id),),
+            )
+            return cursor.rowcount > 0
+
+    def add_featured_sticker_category(self, pack_id: int, name: str) -> int:
+        """دستهٔ استیکر تازه برای پک؛ id برمی‌گردد (۰ = نام تکراری/ناموفق)."""
+        name = str(name or "").strip()[:40]
+        if not name or not self.get_featured_pack(int(pack_id)):
+            return 0
+        with self.connect() as connection:
+            exists = connection.execute(
+                "SELECT 1 FROM featured_pack_sticker_categories "
+                "WHERE pack_id = ? AND name = ? COLLATE NOCASE",
+                (int(pack_id), name),
+            ).fetchone()
+            if exists:
+                return 0
+            cursor = connection.execute(
+                "INSERT INTO featured_pack_sticker_categories "
+                "(pack_id, name) VALUES (?, ?)",
+                (int(pack_id), name),
+            )
+            return int(cursor.lastrowid)
+
+    def list_featured_sticker_categories(
+        self, pack_id: int
+    ) -> List[Dict[str, Any]]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT c.id, c.pack_id, c.name, COUNT(s.id) AS stickers_count
+                FROM featured_pack_sticker_categories c
+                LEFT JOIN featured_pack_stickers s
+                    ON s.category_id = c.id
+                WHERE c.pack_id = ?
+                GROUP BY c.id
+                ORDER BY c.id ASC
+                """,
+                (int(pack_id),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_featured_sticker_category(
+        self, category_id: int
+    ) -> Optional[Dict[str, Any]]:
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT c.id, c.pack_id, c.name,
+                       COUNT(s.id) AS stickers_count
+                FROM featured_pack_sticker_categories c
+                LEFT JOIN featured_pack_stickers s
+                    ON s.category_id = c.id
+                WHERE c.id = ?
+                GROUP BY c.id
+                """,
+                (int(category_id),),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def delete_featured_sticker_category(self, category_id: int) -> int:
+        """حذف دسته و استیکرهایش؛ pack_id برمی‌گردد (۰ اگر پیدا نشد)."""
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT pack_id FROM featured_pack_sticker_categories "
+                "WHERE id = ?",
+                (int(category_id),),
+            ).fetchone()
+            if not row:
+                return 0
+            connection.execute(
+                "DELETE FROM featured_pack_stickers WHERE category_id = ?",
+                (int(category_id),),
+            )
+            connection.execute(
+                "DELETE FROM featured_pack_sticker_categories WHERE id = ?",
+                (int(category_id),),
+            )
+            return int(row["pack_id"])
+
+    def add_featured_sticker(
+        self, pack_id: int, category_id: int, file_id: str
+    ) -> bool:
+        """ثبت استیکر در دسته (دسته باید مال همین پک باشد؛ تکراری رد می‌شود)."""
+        fid = str(file_id or "").strip()
+        if not fid or any(ch.isspace() for ch in fid):
+            return False
+        with self.connect() as connection:
+            cat = connection.execute(
+                "SELECT pack_id FROM featured_pack_sticker_categories "
+                "WHERE id = ?",
+                (int(category_id),),
+            ).fetchone()
+            if not cat or int(cat["pack_id"]) != int(pack_id):
+                return False
+            dup = connection.execute(
+                "SELECT 1 FROM featured_pack_stickers "
+                "WHERE category_id = ? AND file_id = ?",
+                (int(category_id), fid),
+            ).fetchone()
+            if dup:
+                return False
+            connection.execute(
+                "INSERT INTO featured_pack_stickers "
+                "(category_id, pack_id, file_id) VALUES (?, ?, ?)",
+                (int(category_id), int(pack_id), fid),
+            )
+            return True
+
+    def get_featured_stickers(self, category_id: int) -> List[Dict[str, Any]]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT id, category_id, pack_id, file_id, created_at "
+                "FROM featured_pack_stickers WHERE category_id = ? "
+                "ORDER BY id ASC",
+                (int(category_id),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_featured_sticker(self, sticker_id: int) -> Optional[Dict[str, Any]]:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT id, category_id, pack_id, file_id, created_at "
+                "FROM featured_pack_stickers WHERE id = ?",
+                (int(sticker_id),),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def delete_featured_sticker(self, sticker_id: int) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM featured_pack_stickers WHERE id = ?",
+                (int(sticker_id),),
+            )
+            return cursor.rowcount > 0
+
+    def pick_featured_pack_sticker(
+        self,
+        pack_id: int,
+        category_id: Optional[int] = None,
+    ) -> str:
+        """استیکر تصادفیِ پک برای همراهیِ پیشنهاد ('' اگر استیکری نیست).
+
+        با category_id: اول از همان دسته؛ دسته خالی/نامعتبر ⇒ هر استیکر پک.
+        """
+        with self.connect() as connection:
+            if category_id:
+                row = connection.execute(
+                    "SELECT file_id FROM featured_pack_stickers "
+                    "WHERE pack_id = ? AND category_id = ? "
+                    "ORDER BY RANDOM() LIMIT 1",
+                    (int(pack_id), int(category_id)),
+                ).fetchone()
+                if row:
+                    return str(row["file_id"])
+            row = connection.execute(
+                "SELECT file_id FROM featured_pack_stickers "
+                "WHERE pack_id = ? ORDER BY RANDOM() LIMIT 1",
+                (int(pack_id),),
+            ).fetchone()
+        return str(row["file_id"]) if row else ""
+
+    def featured_pack_extras(self, pack_id: int) -> Dict[str, int]:
+        """{'messages', 'stickers', 'categories'} — شمارنده‌های صفحهٔ پک."""
+        pack_id = int(pack_id)
+        with self.connect() as connection:
+            messages = connection.execute(
+                "SELECT COUNT(*) FROM featured_pack_messages "
+                "WHERE pack_id = ?",
+                (pack_id,),
+            ).fetchone()[0]
+            stickers = connection.execute(
+                "SELECT COUNT(*) FROM featured_pack_stickers "
+                "WHERE pack_id = ?",
+                (pack_id,),
+            ).fetchone()[0]
+            categories = connection.execute(
+                "SELECT COUNT(*) FROM featured_pack_sticker_categories "
+                "WHERE pack_id = ?",
+                (pack_id,),
+            ).fetchone()[0]
+        return {
+            "messages": int(messages),
+            "stickers": int(stickers),
+            "categories": int(categories),
+        }
+
+    # درصد ارسال پیشنهاد پست ویژه از پیام‌های گاه‌به‌گاه (تنظیم مالک؛
+    # پیش‌فرض همان ۴۰٪ ثابتِ قبلی FEATURED_PROACTIVE_PROBABILITY).
+    def featured_suggestion_percent(self) -> int:
+        try:
+            value = int(self.get_setting("featured_suggestion_percent"))
+        except (TypeError, ValueError):
+            return 40
+        return min(100, max(0, value))
+
+    def set_featured_suggestion_percent(self, value: int) -> int:
+        clamped = min(100, max(0, int(value)))
+        self.set_setting("featured_suggestion_percent", clamped)
+        return clamped

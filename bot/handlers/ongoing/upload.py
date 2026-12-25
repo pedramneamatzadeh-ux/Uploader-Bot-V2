@@ -142,6 +142,12 @@ async def show_ongoing_upload_select(
                 lines.append(
                     f"{idx}. 🎬 {item['anime_name']} | فصل {season} | پارت {part}"
                 )
+            # ۲.۰.۱: آخرین قسمت آپلودشدهٔ همین عنوان
+            last_ep = db.get_last_uploaded_episode(
+                item["anime_name"], item.get("season_num"), item.get("part_num")
+            )
+            if last_ep:
+                lines.append(f"   📺 آخرین قسمت آپلودشده: {last_ep}")
             short = item["anime_name"]
             if len(short) > 22:
                 short = short[:19] + "..."
