@@ -1094,16 +1094,23 @@ class YunaMixin:
     # پیام‌های گاه‌به‌گاه (فاز ب۵): لاگ ارسال + نامزدهای واجد شرایط
     # ------------------------------------------------------------------
     def record_yuna_proactive(
-        self, user_id: int, kind: str = "tip"
+        self, user_id: int, kind: str = "tip", ref_id: Optional[str] = None
     ) -> None:
-        """ثبت ارسال پیام گاه‌به‌گاه (برای فاصله‌ی حداقل و سقف روزانه)."""
+        """ثبت ارسال پیام گاه‌به‌گاه (برای فاصله‌ی حداقل و سقف روزانه).
+
+        فاز ۲: برای kind='featured'، ref_id شناسهٔ پک است تا همان پک
+        دوباره به همان کاربر پیشنهاد نشود."""
         with self.connect() as connection:
             connection.execute(
                 """
-                INSERT INTO yuna_proactive_log (user_id, kind)
-                VALUES (?, ?)
+                INSERT INTO yuna_proactive_log (user_id, kind, ref_id)
+                VALUES (?, ?, ?)
                 """,
-                (user_id, str(kind or "tip")[:32]),
+                (
+                    user_id,
+                    str(kind or "tip")[:32],
+                    str(ref_id)[:64] if ref_id is not None else None,
+                ),
             )
 
     def count_yuna_proactive_today(self) -> int:

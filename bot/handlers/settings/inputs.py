@@ -13,6 +13,10 @@ from ...constants import (
     SETTINGS_ADMIN,
     SETTINGS_API_URL,
     SETTINGS_CAPTION_TEXT,
+    SETTINGS_FEATURED_CAT,
+    SETTINGS_FEATURED_NAME,
+    SETTINGS_FEATURED_PART_LINK,
+    SETTINGS_FEATURED_PART_TITLE,
     SETTINGS_YUNA_STICKER,
     SETTINGS_YUNA_STICKER_CAT,
     SETTINGS_YUNA_TEXT,
@@ -26,7 +30,10 @@ from ...constants import (
 )
 from ...database import db
 from ...decorators import owner_only
+from telegram import InlineKeyboardMarkup
+
 from ...keyboards import (
+    ib,
     main_menu_for,
     settings_admins_keyboard,
     settings_channels_keyboard,
@@ -655,5 +662,239 @@ async def receive_yuna_sticker_cat_input(
         "✅ دسته‌ی تازه ساخته شد؛ حالا استیکرش را ثبت کن.\n\n"
         + _yuna_stickers_text(),
         _yuna_stickers_keyboard(),
+    )
+    return SETTINGS_PANEL
+
+
+# ============================================================================
+# فاز ۲: گیرنده‌های ساخت/ویرایش پک پست ویژه
+# ============================================================================
+_FEAT_LINK_RE = re.compile(r"^(https?://)?(t\.me|telegram\.me)/\S+$", re.IGNORECASE)
+_FEAT_CAT_PROMPT = "🏷 اسم دستهٔ تازه را بفرست (مثلاً «معرفی انیمه» یا «آموزشی»).\nبرای انصراف «لغو» را بفرست."
+_FEAT_PART_TITLE_PROMPT = "📨 اسم این پارت را بفرست:\n\nبرای انصراف «لغو» را بفرست."
+
+
+def _feat_back_keyboard(pack_id) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [[
+            ib(
+                "◀️ بازگشت",
+                callback_data=f"st:feat_view:{pack_id}",
+            )
+        ]]
+    )
+
+
+@owner_only
+async def receive_featured_name(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> int:
+    """فاز ۲: اسم نمایشی پک (ساخت: mode=create ← بعدش دسته؛ ویرایش: rename)."""
+    cancel_state = await _handle_text_cancel(update, context)
+    if cancel_state is not None:
+        return cancel_state
+
+    from .panel import (
+        _clear_feat_pending,
+        _feat_cat_keyboard,
+        _feat_cat_text,
+        _feat_detail_keyboard,
+        _feat_detail_text,
+    )
+
+    text = (update.message.text or "").strip()
+    if not text:
+        await _retry_input(
+            update, context,
+            "❌ اسم نمی‌تواند خالی باشد — دوباره بفرست.",
+            "📨 اسم نمایشی پک را بفرست:\n\nبرای انصراف «لغو» را بفرست.",
+        )
+        return SETTINGS_FEATURED_NAME
+    if len(text) > 80:
+        await _retry_input(
+            update, context,
+            "❌ اسم حداکثر ۸۰ نویسه است — کوتاه‌تر بفرست.",
+            "📨 اسم نمایشی پک را بفرست:\n\nبرای انصراف «لغو» را بفرست.",
+        )
+        return SETTINGS_FEATURED_NAME
+
+    if context.user_data.get("st_feat_mode") == "rename":
+        pack_id = context.user_data.get("st_feat_pack")
+        if pack_id:
+            db.update_featured_pack(int(pack_id), title=text)
+        _clear_feat_pending(context)
+        await _edit_by_id(
+            context,
+            context.user_data.get("st_chat"),
+            context.user_data.get("st_msg"),
+            "✅ اسم پک تغییر کرد.\n\n" + _feat_detail_text(int(pack_id)),
+            _feat_detail_keyboard(int(pack_id)),
+        )
+        return SETTINGS_PANEL
+
+    # ساخت تازه: اسم نگه داشته می‌شود تا انتخاب دسته پک را بسازد
+    context.user_data["st_feat_title"] = text
+    context.user_data["st_feat_mode"] = "create"
+    await _edit_by_id(
+        context,
+        context.user_data.get("st_chat"),
+        context.user_data.get("st_msg"),
+        _feat_cat_text(),
+        _feat_cat_keyboard(back_callback="st:feat"),
+    )
+    return SETTINGS_PANEL
+
+
+@owner_only
+async def receive_featured_cat(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> int:
+    """فاز ۲: دستهٔ سفارشی پک (متن مالک) — ساخت پک یا تغییر دسته."""
+    cancel_state = await _handle_text_cancel(update, context)
+    if cancel_state is not None:
+        return cancel_state
+
+    from .panel import (
+        _clear_feat_pending,
+        _feat_detail_keyboard,
+        _feat_detail_text,
+        _feat_finish_category_db,
+        _feat_list_keyboard,
+        _feat_list_text,
+    )
+
+    text = (update.message.text or "").strip()
+    if not text or len(text) > 40:
+        await _retry_input(
+            update, context,
+            "❌ اسم دسته باید بین ۱ تا ۴۰ نویسه باشد — دوباره بفرست.",
+            _FEAT_CAT_PROMPT,
+        )
+        return SETTINGS_FEATURED_CAT
+
+    mode = context.user_data.get("st_feat_mode")
+    pack_id = _feat_finish_category_db(
+        context, text, update.effective_user.id
+    )
+    if not pack_id:
+        await _edit_by_id(
+            context,
+            context.user_data.get("st_chat"),
+            context.user_data.get("st_msg"),
+            _feat_list_text(0),
+            _feat_list_keyboard(0),
+        )
+        return SETTINGS_PANEL
+
+    if mode == "create":
+        await _edit_by_id(
+            context,
+            context.user_data.get("st_chat"),
+            context.user_data.get("st_msg"),
+            _FEAT_PART_TITLE_PROMPT,
+            _feat_back_keyboard(pack_id),
+        )
+        return SETTINGS_FEATURED_PART_TITLE
+
+    _clear_feat_pending(context)
+    await _edit_by_id(
+        context,
+        context.user_data.get("st_chat"),
+        context.user_data.get("st_msg"),
+        "✅ دستهٔ پک تغییر کرد.\n\n" + _feat_detail_text(pack_id),
+        _feat_detail_keyboard(pack_id),
+    )
+    return SETTINGS_PANEL
+
+
+@owner_only
+async def receive_featured_part_title(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> int:
+    """فاز ۲: اسم پارت تازه — بعدش لینک پارت پرسیده می‌شود."""
+    cancel_state = await _handle_text_cancel(update, context)
+    if cancel_state is not None:
+        return cancel_state
+
+    text = (update.message.text or "").strip()
+    if not text or len(text) > 100:
+        await _retry_input(
+            update, context,
+            "❌ اسم پارت باید بین ۱ تا ۱۰۰ نویسه باشد — دوباره بفرست.",
+            _FEAT_PART_TITLE_PROMPT,
+        )
+        return SETTINGS_FEATURED_PART_TITLE
+
+    context.user_data["st_feat_part_title"] = text
+    pack_id = context.user_data.get("st_feat_pack")
+    await _edit_by_id(
+        context,
+        context.user_data.get("st_chat"),
+        context.user_data.get("st_msg"),
+        "🔗 حالا لینک این پارت را بفرست:\n"
+        "لینک پست کانال (https://t.me/...) یا لینک پیام کانال.\n\n"
+        "برای انصراف «لغو» را بفرست.",
+        _feat_back_keyboard(pack_id),
+    )
+    return SETTINGS_FEATURED_PART_LINK
+
+
+@owner_only
+async def receive_featured_part_link(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> int:
+    """فاز ۲: لینک پارت — اعتبارسنجی و ثبت در پک."""
+    cancel_state = await _handle_text_cancel(update, context)
+    if cancel_state is not None:
+        return cancel_state
+
+    from .panel import (
+        _clear_feat_pending,
+        _feat_detail_keyboard,
+        _feat_detail_text,
+    )
+
+    raw = (update.message.text or "").strip()
+    prompt = (
+        "🔗 لینک این پارت را بفرست (https://t.me/...).\n"
+        "برای انصراف «لغو» را بفرست."
+    )
+    if not _FEAT_LINK_RE.match(raw):
+        await _retry_input(
+            update, context,
+            "❌ این لینک معتبر نیست؛ لینک کامل پست/پیام کانال را بفرست "
+            "(مثل https://t.me/ChannelName/123).",
+            prompt,
+        )
+        return SETTINGS_FEATURED_PART_LINK
+
+    url = raw
+    if not url.lower().startswith(("http://", "https://")):
+        url = "https://" + url
+
+    pack_id = context.user_data.get("st_feat_pack")
+    title = str(context.user_data.get("st_feat_part_title") or "").strip()
+    if not pack_id or not title:
+        await _edit_by_id(
+            context,
+            context.user_data.get("st_chat"),
+            context.user_data.get("st_msg"),
+            _feat_detail_text(int(pack_id)) if pack_id else "❌ پک پیدا نشد.",
+            _feat_detail_keyboard(int(pack_id)) if pack_id else _feat_back_keyboard(0),
+        )
+        return SETTINGS_PANEL
+
+    db.add_featured_part(int(pack_id), title, url)
+    _clear_feat_pending(context)
+    await _edit_by_id(
+        context,
+        context.user_data.get("st_chat"),
+        context.user_data.get("st_msg"),
+        "✅ پارت اضافه شد.\n\n" + _feat_detail_text(int(pack_id)),
+        _feat_detail_keyboard(int(pack_id)),
     )
     return SETTINGS_PANEL

@@ -349,14 +349,7 @@ async def show_post_detail(
                 callback_data=f"pm_preview:{post_id}",
             ),
         ],
-        [
-            # فاز ۱: کپی لینک اشتراک (لینک در هشدار callback نشان داده می‌شود)
-            ib(
-                "📋 کپی لینک",
-                style="primary",
-                callback_data=f"pm_copy_link:{post_id}",
-            )
-        ],
+
         [
             ib("📋 بازگشت به لیست",
                                  callback_data="pm_back_list"),
@@ -542,7 +535,7 @@ async def handle_post_manage_callback(
         await query.answer()
         return POST_MANAGE_LIST
 
-    # --- فاز ۱: جست‌وجو / مرتب‌سازی / فیلتر وضعیت / کپی لینک ---
+    # --- فاز ۱: جست‌وجو / مرتب‌سازی / فیلتر وضعیت ---
     if data == "pm_search":
         await query.edit_message_text(
             "🔍 عبارت جستجو را وارد کن (بخشی از نام پست):\n\n"
@@ -587,12 +580,6 @@ async def handle_post_manage_callback(
         await show_post_list(chat_id, context, 0)
         await query.answer()
         return POST_MANAGE_LIST
-
-    if data.startswith("pm_copy_link:"):
-        post_id = data.split(":", 1)[1]
-        link = await build_download_link(context, post_id)
-        await query.answer(link, show_alert=True)
-        return POST_MANAGE_DETAIL
 
     if data.startswith("pm_view:"):
         post_id = data.split(":", 1)[1]

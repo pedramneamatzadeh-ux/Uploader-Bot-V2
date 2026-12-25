@@ -239,13 +239,43 @@ def render_qualities(
     return "\n".join(lines), keyboard
 
 
+def _expanded_episodes(
+    group: Dict[str, Any], quality: str
+) -> List[Dict[str, Any]]:
+    """فاز ۱ اصلاحیه: اگر پنل این فصل «فقط نمایشی تکی» باشد (panel_split)،
+    هر بازهٔ چندقسمتی به دکمه‌های تک‌قسمتی بسط داده می‌شود؛ رکوردهای
+    مدیریت فایل دست‌نخورده می‌مانند. هر آیتم بسط‌یافته `_from_range`
+    (بازهٔ مبدأ در uploads) را حمل می‌کند تا تحویل، پیام درست را بردارد."""
+    episodes = db.get_group_episodes(group, quality) or []
+    if not group.get("panel_split"):
+        return episodes
+    out: List[Dict[str, Any]] = []
+    for item in episodes:
+        ep_ids = (
+            parse_id_list(item.get("episode_range") or "", allow_zero=True)
+            or []
+        )
+        if len(ep_ids) > 1:
+            for ep in ep_ids:
+                out.append(
+                    {
+                        **item,
+                        "episode_range": str(ep),
+                        "_from_range": item.get("episode_range") or "",
+                    }
+                )
+        else:
+            out.append(item)
+    return out
+
+
 def render_episodes(
     group: Dict[str, Any],
     quality: str,
     page: int = 0,
     context: Optional[ContextTypes.DEFAULT_TYPE] = None,
 ) -> Optional[tuple]:
-    episodes = db.get_group_episodes(group, quality)
+    episodes = _expanded_episodes(group, quality)
     if not episodes:
         return None
 
@@ -263,7 +293,8 @@ def render_episodes(
     lines = [
         f"🎬 {title}",
         f"📹 کیفیت: {format_quality(quality)}",  # R52
-        f"📺 {len(episodes)} بازه قسمت" + (f" · صفحه {page + 1}/{pages}" if pages > 1 else ""),
+        f"📺 {len(episodes)} {'قسمت' if group.get('panel_split') else 'بازه قسمت'}"
+        + (f" · صفحه {page + 1}/{pages}" if pages > 1 else ""),
         "",
         pick_text("group_episodes_hint", context)
         or "برای دریافت فایل‌ها یک قسمت را انتخاب کن:",
@@ -439,15 +470,42 @@ def _match_quality(group: Dict[str, Any], code: str) -> Optional[str]:
     return None
 
 
-def _match_episode(
+def _match_episode_item(
     group: Dict[str, Any], quality: str, code: str
-) -> Optional[str]:
-    """R38: کد دکمه ⇒ بازهٔ قسمت (اگر دیگر وجود نداشته باشد None)."""
-    for item in db.get_group_episodes(group, quality) or []:
+) -> Optional[Dict[str, Any]]:
+    """R38: کد دکمه ⇒ آیتم قسمتِ بسط‌یافته (اگر دیگر وجود نداشته باشد None).
+
+    در حالت panel_split هر قسمتِ تک، کد خودش را دارد؛ چند بازهٔ مبدأ که
+    قسمت مشترکی داشته باشند اولین تطابق برگردانده می‌شود."""
+    for item in _expanded_episodes(group, quality):
         episode = item.get("episode_range") or ""
         if _code_part(episode) == code:
-            return episode
+            return item
     return None
+
+
+async def _send_matched_episode(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    group: Dict[str, Any],
+    quality: str,
+    item: Dict[str, Any],
+) -> None:
+    """ارسال آیتم انتخاب‌شده؛ در حالت panel_split فقط پیامِ همان قسمت
+    از بازهٔ مبدأ برداشته می‌شود (نگاشت قسمت i ← پیام i)."""
+    source = item.get("_from_range") or ""
+    episode = item.get("episode_range") or ""
+    if source:
+        try:
+            panel_episode: Optional[int] = int(episode)
+        except (TypeError, ValueError):
+            panel_episode = None
+        await send_episode_files(
+            update, context, group, quality, source,
+            panel_episode=panel_episode,
+        )
+    else:
+        await send_episode_files(update, context, group, quality, episode)
 
 
 async def handle_group_panel_callback(
@@ -496,15 +554,11 @@ async def handle_group_panel_callback(
         context.user_data[PANEL_KEY] = state
 
         # هوشمند (سینمایی/OVA تک‌قسمتی): لیست یک‌قسمتی نشان داده نمی‌شود
-        episodes = db.get_group_episodes(group, quality)
+        episodes = _expanded_episodes(group, quality)
         if len(episodes) == 1:
             await query.answer()
-            await send_episode_files(
-                update,
-                context,
-                group,
-                quality,
-                episodes[0].get("episode_range") or "",
+            await _send_matched_episode(
+                update, context, group, quality, episodes[0]
             )
             return None
 
@@ -557,12 +611,12 @@ async def handle_group_panel_callback(
         if not quality:
             await query.answer(Msg.GROUP_PANEL_CLOSED, show_alert=True)
             return None
-        episode = _match_episode(group, quality, code)
-        if episode is None:
+        item = _match_episode_item(group, quality, code)
+        if item is None:
             await query.answer(Msg.GROUP_LINK_EMPTY, show_alert=True)
             return None
         await query.answer()
-        await send_episode_files(update, context, group, quality, episode)
+        await _send_matched_episode(update, context, group, quality, item)
         return None
 
     await query.answer(Msg.INVALID_COMMAND)
@@ -578,7 +632,10 @@ async def send_episode_files(
     group: Dict[str, Any],
     quality: str,
     episode: str,
+    panel_episode: Optional[int] = None,
 ) -> None:
+    # panel_episode (فاز ۱ اصلاحیه): فقط پیامِ همین قسمتِ تک از بازهٔ
+    # مبدأ ارسال شود (نگاشت قسمت i ← پیام i با شرط برابری طول دو فهرست).
     """همهٔ فایل‌های یک قسمت در یک کیفیت را ارسال می‌کند (+ حذف خودکار)."""
     user = update.effective_user
     chat = update.effective_chat
@@ -636,6 +693,17 @@ async def send_episode_files(
         msg_ids = parse_id_list(upload_data.get("channel_msg_range"))
         if not msg_ids:
             continue
+
+        if panel_episode is not None:
+            eps = (
+                parse_id_list(
+                    upload_data.get("episode_range") or "", allow_zero=True
+                )
+                or []
+            )
+            if panel_episode not in eps or len(eps) != len(msg_ids):
+                continue
+            msg_ids = [msg_ids[eps.index(panel_episode)]]
 
         raw_from = upload_data.get("channel_chat_id")
         try:

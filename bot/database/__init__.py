@@ -26,6 +26,7 @@ from .custom_db import CustomDbMixin
 from .summaries import SummariesMixin
 from .captions import CaptionsMixin  # R55
 from .yuna import YunaMixin  # فاز ب: پنل یونا
+from .featured import FeaturedMixin  # فاز ۲: پک‌های پست ویژه
 
 
 class Database(
@@ -43,6 +44,7 @@ class Database(
     SummariesMixin,
     CaptionsMixin,  # R55
     YunaMixin,  # فاز ب: پنل یونا
+    FeaturedMixin,  # فاز ۲: پک‌های پست ویژه
 ):
     pass
 

@@ -70,6 +70,10 @@ from .constants import (
     SETTINGS_DB_CHAT,
     SETTINGS_API_URL,
     SETTINGS_CAPTION_TEXT,
+    SETTINGS_FEATURED_CAT,
+    SETTINGS_FEATURED_NAME,
+    SETTINGS_FEATURED_PART_LINK,
+    SETTINGS_FEATURED_PART_TITLE,
     SETTINGS_YUNA_STICKER,
     SETTINGS_YUNA_STICKER_CAT,
     SETTINGS_YUNA_TEXT,
@@ -181,6 +185,10 @@ from .handlers.settings import (
     receive_db_name_input,
     receive_api_url_input,
     receive_caption_text_input,
+    receive_featured_cat,
+    receive_featured_name,
+    receive_featured_part_link,
+    receive_featured_part_title,
     receive_yuna_sticker_input,
     receive_yuna_sticker_cat_input,
     receive_yuna_text_input,
@@ -191,6 +199,7 @@ from .handlers.settings import (
 from .services.group_panel import handle_group_panel_callback
 from .services.yuna_admin import handle_yuna_admin_callback, show_yuna_admin
 from .services.yuna_panel import (
+    handle_featured_callback,
     handle_yuna_callback,
     run_proactive_batch,
     yuna_pending_text,
@@ -725,6 +734,35 @@ def _build_settings_conversation() -> ConversationHandler:
                 ),
                 _st_callback(),
             ],
+            # فاز ۲: ساخت/ویرایش پک پست ویژه (اسم ← دسته ← پارت)
+            SETTINGS_FEATURED_NAME: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    receive_featured_name,
+                ),
+                _st_callback(),
+            ],
+            SETTINGS_FEATURED_CAT: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    receive_featured_cat,
+                ),
+                _st_callback(),
+            ],
+            SETTINGS_FEATURED_PART_TITLE: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    receive_featured_part_title,
+                ),
+                _st_callback(),
+            ],
+            SETTINGS_FEATURED_PART_LINK: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    receive_featured_part_link,
+                ),
+                _st_callback(),
+            ],
             # ب۵: استیکر یونا (فوروارد استیکر یا متن file_id)
             # filters.Sticker یک کلاس است (check_update ندارد)؛ نمونه‌ی ALL لازم است.
             SETTINGS_YUNA_STICKER: [
@@ -979,6 +1017,10 @@ def build_application() -> Application:
     application.add_handler(post_conv)
     application.add_handler(settings_conv)
     application.add_handler(_build_group_panel_conversation())
+    # فاز ۲: زنجیرهٔ «✅ خوندم» پست ویژه (پیام گاه‌به‌گاه یونا)
+    application.add_handler(
+        CallbackQueryHandler(handle_featured_callback, pattern=r"^feat_read:")
+    )
 
     # فاز ب۳: بخش ادمین یونا از دکمه‌ی «🌿 یونا»ی منوی اصلی باز می‌شود.
     # هندلر دومِ بیرون مکالمه برای دکمه‌ی «مشاهده درخواست» در اعلان‌های

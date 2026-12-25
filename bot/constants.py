@@ -11,7 +11,7 @@
 
 import re  # R52: format_quality
 
-BOT_VERSION = "1.19.0"
+BOT_VERSION = "1.20.0"
 BOT_VERSION_DATE = "2026-12-23"
 
 
@@ -161,6 +161,11 @@ SETTINGS_YUNA_STICKER_CAT = 69
 # فاز ۱: انتظار متن جست‌وجو در مدیریت پست‌ها / انیمه‌های درحال پخش
 POST_MANAGE_SEARCH = 70
 ONGOING_SEARCH = 71
+# فاز ۲: ساخت/ویرایش پک پست ویژه در تنظیمات یونا
+SETTINGS_FEATURED_NAME = 72   # اسم نمایشی پک (ساخت یا تغییر نام)
+SETTINGS_FEATURED_CAT = 73    # دستهٔ سفارشی پک (متن مالک)
+SETTINGS_FEATURED_PART_TITLE = 74  # اسم پارت
+SETTINGS_FEATURED_PART_LINK = 75   # لینک پارت
 
 # R26: پنل کاربر برای لینک فصل/پارت/سینمایی (فقط‌خواندنی)
 (

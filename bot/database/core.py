@@ -232,6 +232,7 @@ class CoreMixin:
                     anime_type TEXT NOT NULL DEFAULT '',
                     share_code TEXT NOT NULL UNIQUE,
                     status TEXT NOT NULL DEFAULT 'active',
+                    panel_split INTEGER NOT NULL DEFAULT 0,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
@@ -239,6 +240,30 @@ class CoreMixin:
                 -- R53: ایندکس کلید گروه (چند کد می‌توانند به یک کلید اشاره کنند)
                 CREATE INDEX IF NOT EXISTS idx_group_links_key
                     ON group_links(anime_name, season_num, part_num);
+
+                -- فاز ۲: پک‌های پست ویژه کانال برای پیام گاه‌به‌گاه یونا
+                CREATE TABLE IF NOT EXISTS featured_packs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    admin_id INTEGER,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS featured_post_parts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    pack_id INTEGER NOT NULL
+                        REFERENCES featured_packs(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    part_order INTEGER NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_featured_parts_pack
+                    ON featured_post_parts(pack_id, part_order);
 
                 CREATE INDEX IF NOT EXISTS idx_group_links_code
                     ON group_links(share_code);
@@ -383,6 +408,16 @@ class CoreMixin:
                 (
                     "ALTER TABLE users "
                     "ADD COLUMN yuna_intro_sent INTEGER DEFAULT 0"
+                ),
+                # فاز ۱ اصلاحیه: تکی‌بودن نمایشی پنل فصل (بدون تغییر مدیریت)
+                (
+                    "ALTER TABLE group_links "
+                    "ADD COLUMN panel_split INTEGER NOT NULL DEFAULT 0"
+                ),
+                # فاز ۲: ارجاع لاگ ارسال پست ویژه (کدام پک به کدام کاربر رفت)
+                (
+                    "ALTER TABLE yuna_proactive_log "
+                    "ADD COLUMN ref_id TEXT"
                 ),
             )
 
