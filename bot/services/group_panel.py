@@ -18,6 +18,7 @@ from ..config import config
 from ..constants import Msg
 from ..database import db
 from ..keyboards import ib
+from ..yuna_texts import pick_text
 from ..utils import (
     format_quality,  # R52
     is_other_season_name,  # R53
@@ -198,7 +199,10 @@ def episodes_keyboard(
 # ---------------------------------------------------------------------------
 # رندر پنل
 # ---------------------------------------------------------------------------
-def render_qualities(group: Dict[str, Any]) -> Optional[tuple]:
+def render_qualities(
+    group: Dict[str, Any],
+    context: Optional[ContextTypes.DEFAULT_TYPE] = None,
+) -> Optional[tuple]:
     """(متن، کیبورد) صفحهٔ کیفیت‌ها — None اگر چیزی نباشد."""
     qualities = db.get_group_qualities(group)
     if not qualities:
@@ -225,7 +229,8 @@ def render_qualities(group: Dict[str, Any]) -> Optional[tuple]:
             lines.append(f"  • {format_quality(quality)}: {count} قسمت")
     lines += [
         "",
-        "برای دریافت فایل‌ها یک کیفیت را انتخاب کن:",
+        pick_text("group_qualities_hint", context)
+        or "برای دریافت فایل‌ها یک کیفیت را انتخاب کن:",
     ]
 
     keyboard = qualities_keyboard(group, qualities)
@@ -238,6 +243,7 @@ def render_episodes(
     group: Dict[str, Any],
     quality: str,
     page: int = 0,
+    context: Optional[ContextTypes.DEFAULT_TYPE] = None,
 ) -> Optional[tuple]:
     episodes = db.get_group_episodes(group, quality)
     if not episodes:
@@ -259,7 +265,8 @@ def render_episodes(
         f"📹 کیفیت: {format_quality(quality)}",  # R52
         f"📺 {len(episodes)} بازه قسمت" + (f" · صفحه {page + 1}/{pages}" if pages > 1 else ""),
         "",
-        "برای دریافت فایل‌ها یک قسمت را انتخاب کن:",
+        pick_text("group_episodes_hint", context)
+        or "برای دریافت فایل‌ها یک قسمت را انتخاب کن:",
     ]
 
     return "\n".join(lines), episodes_keyboard(group, quality, episodes, page)
@@ -347,7 +354,7 @@ async def deliver_group_panel(
         await send_join_prompt(update, context, share_code, missing)
         return True
 
-    payload = render_qualities(group)
+    payload = render_qualities(group, context)
     if not payload:
         # R26-fix: پیام شفاف + لاگ تشخیصی (قبلاً فقط «فایلی موجود نیست»
         # بود و علت معلوم نمی‌شد).
@@ -501,7 +508,7 @@ async def handle_group_panel_callback(
             )
             return None
 
-        payload = render_episodes(group, quality, 0)
+        payload = render_episodes(group, quality, 0, context)
         if not payload:
             await query.answer(Msg.GROUP_LINK_EMPTY, show_alert=True)
             return None
@@ -521,7 +528,7 @@ async def handle_group_panel_callback(
         if not quality:
             await query.answer(Msg.GROUP_PANEL_CLOSED, show_alert=True)
             return None
-        payload = render_episodes(group, quality, page)
+        payload = render_episodes(group, quality, page, context)
         if not payload:
             await query.answer(Msg.GROUP_LINK_EMPTY, show_alert=True)
             return None
@@ -533,7 +540,7 @@ async def handle_group_panel_callback(
 
     # --- بازگشت به کیفیت‌ها ---
     if data.startswith("gp_back"):
-        payload = render_qualities(group)
+        payload = render_qualities(group, context)
         if not payload:
             await query.answer(Msg.GROUP_LINK_EMPTY, show_alert=True)
             return None
@@ -609,7 +616,7 @@ async def send_episode_files(
     final_msg_ids: List[int] = []      # پیام‌های پایانیِ هر آپلود (دکمهٔ گزارش)
 
     loop = asyncio.get_running_loop()
-    prep = await message.reply_text(Msg.PREPARING) if message else None
+    prep = await message.reply_text(pick_text("preparing_files", context) or Msg.PREPARING) if message else None
     if prep:
         panel_ids.append(prep.message_id)
 
@@ -694,7 +701,7 @@ async def send_episode_files(
     # R28: پیام پایانی + دکمهٔ گزارش، **دقیقاً** مثل لینک‌های عادی
     for item in delivered:
         upload_data = item["upload"]
-        final_text = build_final_text(upload_data, item["count"])
+        final_text = build_final_text(upload_data, item["count"], context=context)
         try:
             final_msg = await (message or query.message).reply_text(
                 final_text,

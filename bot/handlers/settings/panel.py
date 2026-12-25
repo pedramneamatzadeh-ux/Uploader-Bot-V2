@@ -269,13 +269,14 @@ def _yuna_section_text() -> str:
         f"⏳ فاصله هر کاربر: {settings['interval_days']} روز"
         f" • سقف روزانه: {PROACTIVE_DAILY_CAP} نفر"
         f" • امروز: {db.count_yuna_proactive_today()} پیام",
-        "🎨 استیکرها: "
+        "🎨 استیکرها (فقط پیام گاه‌به‌گاه): "
         + (
             f"{sticker_total} استیکر در {registered_categories()} دسته ثبت شده"
             if sticker_total
             else "هیچ‌کدام ثبت نشده"
         )
-        + f" (از {len(list_categories())} دسته)",
+        + f" (از {len(list_categories())} دسته)"
+        + f"\n📊 درصد ارسال استیکر: {settings['sticker_percent']}٪",
         "",
         f"✍️ متن‌ها: {len(TEXT_CATEGORIES)} دسته"
         + (
@@ -290,11 +291,13 @@ def _yuna_section_text() -> str:
 def _yuna_section_keyboard() -> InlineKeyboardMarkup:
     from ...services.yuna_panel import (
         PROACTIVE_INTERVAL_CHOICES,
+        STICKER_PERCENT_CHOICES,
         proactive_settings,
     )
 
     settings = proactive_settings()
     interval = settings["interval_days"]
+    sticker_percent = settings["sticker_percent"]
     rows = [
         [
             ib(
@@ -312,6 +315,14 @@ def _yuna_section_keyboard() -> InlineKeyboardMarkup:
                 style="success" if interval == days else "primary",
             )
             for days in PROACTIVE_INTERVAL_CHOICES
+        ],
+        [
+            ib(
+                ("✅ " if sticker_percent == pct else "") + f"{pct}٪",
+                callback_data=f"st:ystk_pct:{pct}",
+                style="success" if sticker_percent == pct else "primary",
+            )
+            for pct in STICKER_PERCENT_CHOICES
         ],
         [ib("📨 ارسال آزمایشی به من", callback_data="st:ytest", style="primary")],
     ]
@@ -1248,6 +1259,26 @@ async def _dispatch_settings(context, query) -> int:
             toast = f"⏳ فاصله هر کاربر: {days} روز"
         else:
             toast = "❌ فاصله نامعتبر بود."
+        try:
+            await query.answer(toast)
+        except TelegramError:
+            pass
+        return await _show_section(
+            context, query, _yuna_section_text(), _yuna_section_keyboard()
+        )
+
+    if action.startswith("ystk_pct:"):
+        from ...services.yuna_panel import STICKER_PERCENT_CHOICES
+
+        try:
+            pct = int(action.split(":", 1)[1])
+        except (TypeError, ValueError):
+            pct = -1
+        if pct in STICKER_PERCENT_CHOICES:
+            db.set_setting("yuna_sticker_percent", pct)
+            toast = f"📊 درصد ارسال استیکر پیام گاه‌به‌گاه: {pct}٪"
+        else:
+            toast = "❌ درصد نامعتبر بود."
         try:
             await query.answer(toast)
         except TelegramError:

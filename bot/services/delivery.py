@@ -10,6 +10,7 @@ from ..config import config
 from ..constants import Msg
 from ..database import db
 from ..keyboards import ib
+from ..yuna_texts import pick_text
 from ..utils import (
     format_quality,  # R52
     is_other_season_name, season_part_text, part_word_for,  # R53
@@ -26,14 +27,17 @@ from .membership import get_not_joined_channels, send_join_prompt
 logger = logging.getLogger(__name__)
 
 
-def build_final_text(upload_data: dict, sent_count: int) -> str:
+def build_final_text(upload_data: dict, sent_count: int, context=None) -> str:
     """R28: پیامِ پایانیِ تحویل فایل — یک منبع برای لینک عادی و لینک فصل.
 
     هر دو مسیر (لینک کیفیت قدیمی و پنل لینک فصل) باید **دقیقاً** همین
     متن را بفرستند تا تجربهٔ کاربر یکسان باشد.
+    خط اول از استخر چرخان «delivery_done» یونا می‌آید (ب۵+)؛ بقیه‌ی
+    خط‌ها اطلاعاتی‌اند و ثابت می‌مانند.
     """
     # B20: نسخه بلوری — کاربر هم در پیام تحویل می‌بیند
     bluray_line = "🖨 نسخه بلوری ✅\n" if upload_data.get("is_bluray") else ""
+    opening = pick_text("delivery_done", context) or "✅ ارسال کامل شد! 🌿"
 
     if upload_data.get("anime_type") == "سینمایی":
         # R19: سینمایی بدون شماره ⇒ خط شماره حذف (مثل پارت سریالی)
@@ -43,7 +47,7 @@ def build_final_text(upload_data: dict, sent_count: int) -> str:
             else ""
         )
         return (
-            "✅ ارسال کامل شد!\n"
+            f"{opening}\n"
             f"📥 {sent_count} فایل با کیفیت {format_quality(upload_data['quality'])} ارسال شد.\n"  # R52
             "🏷️ نوع: سینمایی\n"
             f"{bluray_line}"
@@ -65,7 +69,7 @@ def build_final_text(upload_data: dict, sent_count: int) -> str:
     else:
         season_line = f"🎞️ فصل: {season_raw or 'نامشخص'}\n"
     return (
-        "✅ ارسال کامل شد!\n"
+        f"{opening}\n"
         f"📥 {sent_count} فایل با کیفیت {format_quality(upload_data['quality'])} ارسال شد.\n"  # R52
         f"{bluray_line}"
         f"🎬 {upload_data['anime_name']}\n"
@@ -209,7 +213,9 @@ async def deliver_files_for_session(
         await message.reply_text(Msg.CHANNEL_UNREACHABLE)
         return True
 
-    prep_msg = await message.reply_text(Msg.PREPARING)
+    prep_msg = await message.reply_text(
+        pick_text("preparing_files", context) or Msg.PREPARING
+    )
 
     sent_count = 0
     failed_ids = []
@@ -253,7 +259,7 @@ async def deliver_files_for_session(
         except Exception:  # noqa: BLE001 — معرفی نباید تحویل را بشکند
             logger.warning("معرفی پنل یونا ناموفق بود", exc_info=True)
 
-        final_text = build_final_text(upload_data, sent_count)
+        final_text = build_final_text(upload_data, sent_count, context=context)
 
         final_msg = await message.reply_text(
             final_text,
@@ -340,7 +346,9 @@ async def deliver_post_for_session(
         await message.reply_text(Msg.CHANNEL_UNREACHABLE)
         return True
 
-    prep_msg = await message.reply_text(Msg.PREPARING)
+    prep_msg = await message.reply_text(
+        pick_text("preparing_files", context) or Msg.PREPARING
+    )
     sent_message_ids = [prep_msg.message_id]
     sent_count = 0
 
