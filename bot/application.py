@@ -47,16 +47,13 @@ from .constants import (
     ONGOING_EDIT,
     ONGOING_LIST,
     ONGOING_SEARCH,
+    ONGOING_UPLOAD_AIRING,
     ONGOING_UPLOAD_CONFIRM,
     ONGOING_UPLOAD_DB_SELECT,
     ONGOING_UPLOAD_EPISODE,
-    ONGOING_UPLOAD_MODE,
-    ONGOING_UPLOAD_MULTI_ASK,
     ONGOING_UPLOAD_MULTI_QUALITY,
     ONGOING_UPLOAD_MULTI_RANGE,
     ONGOING_UPLOAD_SELECT,
-    ONGOING_UPLOAD_SINGLE_QUALITY,
-    ONGOING_UPLOAD_SINGLE_RANGE,
     PART_NUM,
     POST_MANAGE_DETAIL,
     POST_MANAGE_EDIT,
@@ -121,20 +118,17 @@ from .handlers.ongoing import (
     confirm_ongoing_upload,
     handle_ongoing_edit_input,
     handle_ongoing_manage_callback,
-    handle_ongoing_upload_mode_callback,
     handle_ongoing_upload_select_callback,
-    ongoing_multi_ask_more_callback,
-    ongoing_multi_quality_callback,
-    ongoing_single_quality_callback,
-    ogup_bluray_mode,
-    ogup_bluray_single,
-    ogup_bluray_multi,
+    ongoing_airing_status,
+    ongoing_cancel_no,
+    ongoing_cancel_prompt,
+    ongoing_cancel_yes,
+    ongoing_multiselect_callback,
     receive_ongoing_create_name,
     receive_ongoing_create_part,
     receive_ongoing_create_season,
     receive_ongoing_multi_range,
     receive_ongoing_search,
-    receive_ongoing_single_range,
     receive_ongoing_upload_episode,
     select_ongoing_database,
     start_ongoing,
@@ -357,10 +351,20 @@ def _build_ongoing_conversation(quality_pattern: str) -> ConversationHandler:
             ONGOING_UPLOAD_SELECT: [
                 CallbackQueryHandler(handle_ongoing_upload_select_callback),
             ],
+            # ۲.۰: انتخاب دیتابیس/کیفیت/محدوده دقیقاً مثل آپلود معمولی
             ONGOING_UPLOAD_DB_SELECT: [
                 CallbackQueryHandler(
                     select_ongoing_database,
-                    pattern=r"^(og_dbsel:\d+|og_dbsel_cancel)$",
+                    pattern=(
+                        r"^(dbsel:\d+|dbsel_pg1|dbsel_pg2"
+                        r"|dbsel_c:\d+|dbsel_cancel)$"
+                    ),
+                ),
+            ],
+            ONGOING_UPLOAD_AIRING: [
+                CallbackQueryHandler(
+                    ongoing_airing_status,
+                    pattern=r"^(airing:ongoing|airing:finished|dbsel_cancel)$",
                 ),
             ],
             ONGOING_UPLOAD_EPISODE: [
@@ -369,45 +373,14 @@ def _build_ongoing_conversation(quality_pattern: str) -> ConversationHandler:
                     receive_ongoing_upload_episode,
                 ),
             ],
-            ONGOING_UPLOAD_MODE: [
-                CallbackQueryHandler(
-                    handle_ongoing_upload_mode_callback,
-                    pattern=r"^(ogup_mode:(std3|multi|single)|ogup_cancel)$",
-                ),
-                CallbackQueryHandler(
-                    ogup_bluray_mode,
-                    pattern="^ogup_bluray$",
-                ),
-            ],
-            ONGOING_UPLOAD_SINGLE_QUALITY: [
-                CallbackQueryHandler(
-                    ongoing_single_quality_callback,
-                    pattern=f"^(ogup_q:({quality_pattern})|ogup_cancel)$",
-                ),
-                CallbackQueryHandler(
-                    ogup_bluray_single,
-                    pattern="^ogup_bluray$",
-                ),
-            ],
-            ONGOING_UPLOAD_SINGLE_RANGE: [
-                MessageHandler(
-                    filters.FORWARDED, receive_ongoing_single_range
-                ),
-                MessageHandler(
-                    filters.TEXT & ~filters.COMMAND,
-                    receive_ongoing_single_range,
-                ),
-            ],
+            # چندانتخابی کیفیت + ثبت انتخاب‌ها (مثل MULTI_QUALITY معمولی)
             ONGOING_UPLOAD_MULTI_QUALITY: [
                 CallbackQueryHandler(
-                    ongoing_multi_quality_callback,
-                    pattern=f"^(ogup_mq:({quality_pattern})|ogup_cancel)$",
-                ),
-                CallbackQueryHandler(
-                    ogup_bluray_multi,
-                    pattern="^ogup_bluray$",
-                ),
+                    ongoing_multiselect_callback,
+                    pattern=r"^(mqs:\d+|mqs_go|mqs_cancel|bluray_toggle)$",
+                )
             ],
+            # پرسش محدوده پیام هر کیفیت، به ترتیب انتخاب (مثل معمولی)
             ONGOING_UPLOAD_MULTI_RANGE: [
                 MessageHandler(
                     filters.FORWARDED, receive_ongoing_multi_range
@@ -417,20 +390,25 @@ def _build_ongoing_conversation(quality_pattern: str) -> ConversationHandler:
                     receive_ongoing_multi_range,
                 ),
             ],
-            ONGOING_UPLOAD_MULTI_ASK: [
-                CallbackQueryHandler(
-                    ongoing_multi_ask_more_callback,
-                    pattern=r"^(ogup_add_more|ogup_finish|ogup_cancel)$",
-                ),
-            ],
             ONGOING_UPLOAD_CONFIRM: [
                 CallbackQueryHandler(
                     confirm_ongoing_upload,
-                    pattern=r"^(ogup_confirm|ogup_cancel_confirm)$",
+                    pattern=r"^(confirm_save|cancel_confirm)$",
                 ),
             ],
         },
         fallbacks=[
+            # ۲.۰: «لغو آپلود» اینلاین مثل فلوی معمولی اول تأیید می‌گیرد
+            CallbackQueryHandler(
+                ongoing_cancel_prompt, pattern=r"^cancel_prompt$"
+            ),
+            CallbackQueryHandler(
+                ongoing_cancel_yes, pattern=r"^cancel_yes$"
+            ),
+            CallbackQueryHandler(
+                ongoing_cancel_no, pattern=r"^cancel_no$"
+            ),
+            MessageHandler(filters.Regex("^لغو آپلود$"), cancel_ongoing),
             MessageHandler(filters.Regex("^لغو$"), cancel_ongoing),
             MessageHandler(filters.Regex(
                 "^بازگشت به منوی اصلی$"), cancel_ongoing),

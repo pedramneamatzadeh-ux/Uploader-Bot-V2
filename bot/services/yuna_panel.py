@@ -905,7 +905,7 @@ def season_days_keyboard() -> InlineKeyboardMarkup:
     """چیدمان روزها (درخواست مالک): فارسی از راست — شنبه سمت راست.
 
     ردیف ۱ آبی (شنبه راست)، ردیف ۲ سبز، ردیف ۳ آبی، ردیف ۴ فقط جمعه
-    (سبز)، ردیف ۵ «زمان پخش مشخص نیست» (آبی). در کیبورد تلگرام اولین
+    (سبز)، ردیف ۵ «انیمه‌های با زمان پخش نامشخص» (آبی). در کیبورد تلگرام اولین
     دکمه چپ است؛ برای راست‌چین‌کردن هر جفت، ترتیب برعکس داده می‌شود.
     """
     def _day(idx: int, style: str):
@@ -922,7 +922,7 @@ def season_days_keyboard() -> InlineKeyboardMarkup:
         [_day(6, "success")],                        # جمعه (تکی)
         [
             ib(
-                "🕐 زمان پخش مشخص نیست",
+                "🕐 انیمه‌های با زمان پخش نامشخص",
                 callback_data="yuna:season_day:7:0",
                 style="primary",
             )
@@ -1038,7 +1038,7 @@ def _season_day_value(idx: int) -> str:
 
 def _season_day_label(idx: int) -> str:
     idx = min(max(0, int(idx)), 7)
-    return AIRING_DAYS[idx] if idx < 7 else "زمان پخش مشخص نیست"
+    return AIRING_DAYS[idx] if idx < 7 else "انیمه‌های با زمان پخش نامشخص"
 
 
 async def _render_season_day(

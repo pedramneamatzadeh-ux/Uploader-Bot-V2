@@ -1774,7 +1774,7 @@ def _season_day_value(idx: int) -> str:
 
 def _season_day_label(idx: int) -> str:
     idx = min(max(0, int(idx)), 7)
-    return AIRING_DAYS[idx] if idx < 7 else "🕐 زمان پخش مشخص نیست"
+    return AIRING_DAYS[idx] if idx < 7 else "🕐 انیمه‌های با زمان پخش نامشخص"
 
 
 async def _render_season_notes(context, chat_id, message_id=None) -> None:
@@ -1785,7 +1785,7 @@ async def _render_season_notes(context, chat_id, message_id=None) -> None:
         "روزهایی که 📝 دارند متن ثبت‌شده دارند."
     )
     rows = []
-    labels = list(AIRING_DAYS) + ["🕐 مشخص نیست"]
+    labels = list(AIRING_DAYS) + ["🕐 انیمه‌های با زمان پخش نامشخص"]
     # راست‌به‌چپ مثل پنل کاربر: شنبه سمت راست (اولِ ردیف در تلگرام چپ است)
     for a, b in ((0, 1), (2, 3), (4, 5)):
         row = []
@@ -1803,7 +1803,7 @@ async def _render_season_notes(context, chat_id, message_id=None) -> None:
     rows.append(
         [
             ib(
-                f"🕐 زمان پخش مشخص نیست{' 📝' if has7 else ''}",
+                f"🕐 انیمه‌های با زمان پخش نامشخص{' 📝' if has7 else ''}",
                 callback_data="yadmin:season_note:7",
                 style="primary",
             )

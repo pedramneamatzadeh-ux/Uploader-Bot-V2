@@ -225,7 +225,8 @@ async def show_more_settings(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -
                         ib(
                             "🗂️ پنل فصل: فقط نمایش تکی",
                             callback_data="mg_more_psplit_toggle",
-                            style="success",
+                            # ۲.۰: در تنظیمات بیشتر آبی (سبز فقط در جزئیات لینک ماند)
+                            style="primary",
                         )
                     ]
                 )
@@ -285,7 +286,7 @@ async def show_more_settings(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -
                     ib(
                         "🗂️ پنل فصل: فقط نمایش تکی",
                         callback_data="mg_more_psplit_toggle",
-                        style="success",
+                        style="primary",
                     )
                 ]
             )
@@ -299,16 +300,6 @@ async def show_more_settings(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -
                 )
             ]
         )
-        keyboard.append(
-            [
-                ib(
-                    "🔢 ویرایش محدوده",
-                    callback_data="mg_more_ep_edit_range",
-                    style="primary",
-                )
-            ]
-        )
-
     keyboard.append([ib("◀️ بازگشت", callback_data="mg_more_back")])
 
     text = "\n".join(lines)
