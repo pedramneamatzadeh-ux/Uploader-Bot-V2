@@ -22,7 +22,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes, ConversationHandler
 
-from ..constants import YUNA_ADMIN_PANEL
+from ..constants import AIRING_DAYS, YUNA_ADMIN_PANEL
 from ..database import db
 from ..database.yuna import (
     REQUEST_DONE,
@@ -54,6 +54,8 @@ ADMIN_SUP_VIEW_KEY = "yuna_admin_sup_view"
 # فاز ۲ اصلاحیه: پک‌های پست ویژه در همین هاب (به‌جای تنظیمات مالک)
 ADMIN_FEAT_PENDING_KEY = "yuna_admin_feat_pending"
 ADMIN_FEAT_VIEW_KEY = "yuna_admin_feat_view"
+# فاز ۳ اصلاحیه: متن دستی روزهای پخش در همین هاب
+ADMIN_SEASON_PENDING_KEY = "yuna_admin_season_pending"
 FEAT_PAGE_SIZE = 10
 FEAT_DEFAULT_CATEGORIES = ("معرفی انیمه", "آموزشی", "اطلاع‌رسانی", "سرگرمی")
 _FEAT_LINK_RE = re.compile(r"^(https?://)?(t\.me|telegram\.me)/\S+$", re.IGNORECASE)
@@ -166,6 +168,7 @@ def hub_keyboard(
     open_requests: int,
     open_tickets: int = 0,
     featured_count: int = 0,
+    season_notes_count: int = 0,
 ) -> InlineKeyboardMarkup:
     req_label = (
         f"📥 درخواست انیمه ⏳{open_requests}" if open_requests else "📥 درخواست انیمه"
@@ -178,6 +181,11 @@ def hub_keyboard(
         if featured_count
         else "📨 پست‌های ویژه کانال"
     )
+    season_label = (
+        f"🗓 متن روزهای پخش فصل 📝{season_notes_count}"
+        if season_notes_count
+        else "🗓 متن روزهای پخش فصل"
+    )
     # چیدمان هاب (درخواست مالک): پشتیبانی + درخواست انیمه (هر دو آبی)،
     # بعد پست‌های ویژه (فاز ۲ اصلاحیه: انتقال از تنظیمات به همین هاب؛
     # دکمه «کپی لینک پنل» حذف شد چون لینک در متن بالای هاب هست)،
@@ -189,6 +197,8 @@ def hub_keyboard(
                 ib(req_label, callback_data="yadmin:reqs:pending:0", style="primary"),
             ],
             [ib(feat_label, callback_data="yadmin:feat", style="primary")],
+            [ib(season_label, callback_data="yadmin:season_notes",
+                style="primary")],
             [ib("🏠 بازگشت به منوی اصلی", callback_data="yadmin:back_main")],
         ]
     )
@@ -218,6 +228,7 @@ async def _render_hub(
             open_count,
             open_tickets,
             db.count_featured_packs(active_only=True),
+            db.count_season_day_notes(),
         ),
         message_id,
     )
@@ -983,6 +994,19 @@ async def handle_admin_pending_text(
                     )
             return True
 
+    # پرامپت متن دستی روز پخش (فاز ۳ اصلاحیه) قبل از بقیه
+    try:
+        season_pending = context.user_data.get(ADMIN_SEASON_PENDING_KEY)
+    except (AttributeError, TypeError):
+        season_pending = None
+    if isinstance(season_pending, dict):
+        if float(season_pending.get("expires") or 0) < time.time():
+            context.user_data.pop(ADMIN_SEASON_PENDING_KEY, None)
+        else:
+            return await _handle_season_pending_text(
+                update, context, season_pending
+            )
+
     # پرامپت پک پست ویژه (فاز ۲ اصلاحیه) قبل از پرامپت لینک درخواست
     try:
         feat_pending = context.user_data.get(ADMIN_FEAT_PENDING_KEY)
@@ -1717,6 +1741,119 @@ async def _handle_feat_pending_text(update, context, pending) -> bool:
     return True
 
 
+# ---------------------------------------------------------------------------
+# متن دستی روزهای پخش فصل (فاز ۳ اصلاحیه)
+# ---------------------------------------------------------------------------
+def _season_day_value(idx: int) -> str:
+    idx = min(max(0, int(idx)), 7)
+    return AIRING_DAYS[idx] if idx < 7 else ""
+
+
+def _season_day_label(idx: int) -> str:
+    idx = min(max(0, int(idx)), 7)
+    return AIRING_DAYS[idx] if idx < 7 else "🕐 زمان پخش مشخص نیست"
+
+
+async def _render_season_notes(context, chat_id, message_id=None) -> None:
+    text = (
+        "🗓 <b>متن روزهای پخش فصل</b>\n\n"
+        "برای هر روز یک متن آزاد بنویس؛ کاربر در بخش «📺 انیمه‌های این فصل» "
+        "همان متن را می‌بیند (برای انیمه‌هایی که پوشش نمی‌دهیم).\n"
+        "روزهایی که 📝 دارند متن ثبت‌شده دارند."
+    )
+    rows = []
+    labels = list(AIRING_DAYS) + ["🕐 مشخص نیست"]
+    # راست‌به‌چپ مثل پنل کاربر: شنبه سمت راست (اولِ ردیف در تلگرام چپ است)
+    for a, b in ((0, 1), (2, 3), (4, 5)):
+        row = []
+        for idx in (b, a):
+            has = bool(db.get_season_day_note(_season_day_value(idx)))
+            row.append(
+                ib(
+                    f"{labels[idx]}{' 📝' if has else ''}",
+                    callback_data=f"yadmin:season_note:{idx}",
+                    style="primary",
+                )
+            )
+        rows.append(row)
+    has7 = bool(db.get_season_day_note(""))
+    rows.append(
+        [
+            ib(
+                f"🕐 زمان پخش مشخص نیست{' 📝' if has7 else ''}",
+                callback_data="yadmin:season_note:7",
+                style="primary",
+            )
+        ]
+    )
+    rows.append([ib("🔙 بازگشت به بخش یونا", callback_data="yadmin:home")])
+    await _render(context, chat_id, text, InlineKeyboardMarkup(rows), message_id)
+
+
+async def _render_season_note_day(context, chat_id, idx, message_id=None) -> None:
+    idx = min(max(0, int(idx)), 7)
+    note = db.get_season_day_note(_season_day_value(idx))
+    lines = [f"🗓 <b>{_feat_escape(_season_day_label(idx))}</b>", ""]
+    if note:
+        lines.append(_feat_escape(note))
+    else:
+        lines.append("هنوز متنی ثبت نشده است.")
+    rows = [
+        [
+            ib(
+                "✏️ ویرایش متن" if note else "✏️ افزودن متن",
+                callback_data=f"yadmin:season_edit:{idx}",
+                style="success",
+            )
+        ]
+    ]
+    if note:
+        rows.append(
+            [
+                ib(
+                    "🗑️ حذف متن",
+                    callback_data=f"yadmin:season_del:{idx}",
+                    style="danger",
+                )
+            ]
+        )
+    rows.append([ib("🔙 بازگشت به روزها", callback_data="yadmin:season_notes")])
+    await _render(
+        context, chat_id, "\n".join(lines), InlineKeyboardMarkup(rows), message_id
+    )
+
+
+async def _handle_season_pending_text(update, context, pending) -> bool:
+    """گیرندهٔ متن دستی روز پخش (پرامپت ویرایش متن روز در هاب)."""
+    message = update.effective_message
+    if not message or not (message.text or ""):
+        return True
+    text = message.text.strip()
+    chat_id = pending.get("chat_id")
+    message_id = pending.get("message_id")
+    idx = pending.get("day_idx", 7)
+    if text in _FEAT_CANCEL_WORDS:
+        _clear_season_pending(context)
+        await _render_season_note_day(context, chat_id, idx, message_id)
+        return True
+    if not text or len(text) > 900:
+        await message.reply_text(
+            "❌ متن باید بین ۱ تا ۹۰۰ نویسه باشد — دوباره بفرست یا «لغو» را بزن."
+        )
+        return True
+    db.set_season_day_note(_season_day_value(idx), text)
+    _clear_season_pending(context)
+    await _render_season_note_day(context, chat_id, idx, message_id)
+    return True
+
+
+def _clear_season_pending(context) -> None:
+    try:
+        context.user_data.pop(ADMIN_SEASON_PENDING_KEY, None)
+    except (AttributeError, TypeError):
+        pass
+
+
 def _prompt_keyboard(request_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
@@ -1769,6 +1906,8 @@ async def handle_yuna_admin_callback(
             context.user_data.pop(ADMIN_SUP_PENDING_KEY, None)
         if not data.startswith("yadmin:feat"):
             context.user_data.pop(ADMIN_FEAT_PENDING_KEY, None)
+        if not data.startswith("yadmin:season"):
+            context.user_data.pop(ADMIN_SEASON_PENDING_KEY, None)
     except (AttributeError, TypeError):
         pass
 
@@ -2027,6 +2166,72 @@ async def handle_yuna_admin_callback(
         await _answer(query)
         if request_id is not None:
             await _render_detail(context, chat_id, request_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    # --- متن دستی روزهای پخش فصل (فاز ۳ اصلاحیه) ---
+    if data == "yadmin:season_notes":
+        await _answer(query)
+        await _render_season_notes(context, chat_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:season_note:"):
+        idx = _id_from(data, "yadmin:season_note:")
+        await _answer(query)
+        await _render_season_note_day(
+            context, chat_id, 7 if idx is None else idx, message_id
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:season_edit:"):
+        idx = _id_from(data, "yadmin:season_edit:")
+        idx = 7 if idx is None else min(max(0, idx), 7)
+        await _answer(query)
+        try:
+            context.user_data[ADMIN_SEASON_PENDING_KEY] = {
+                "step": "season_note",
+                "day_idx": idx,
+                "day": _season_day_value(idx),
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "expires": time.time() + PENDING_TTL,
+            }
+        except (AttributeError, TypeError):
+            pass
+        await _render(
+            context,
+            chat_id,
+            f"✏️ متن روز «{_feat_escape(_season_day_label(idx))}» را بفرست:\n\n"
+            "همین متن در بخش «📺 انیمه‌های این فصل» به کاربر نشان داده می‌شود.\n"
+            "حداکثر ۹۰۰ نویسه؛ برای انصراف «لغو» را بفرست.",
+            InlineKeyboardMarkup(
+                [[ib("❌ انصراف", callback_data="yadmin:season_cancel",
+                     style="danger")]]
+            ),
+            message_id,
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:season_del:"):
+        idx = _id_from(data, "yadmin:season_del:")
+        idx = 7 if idx is None else min(max(0, idx), 7)
+        db.set_season_day_note(_season_day_value(idx), "")
+        await _answer(query, "🗑️ متن روز حذف شد.")
+        await _render_season_note_day(context, chat_id, idx, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data == "yadmin:season_cancel":
+        try:
+            pending = context.user_data.get(ADMIN_SEASON_PENDING_KEY)
+        except (AttributeError, TypeError):
+            pending = None
+        _clear_season_pending(context)
+        await _answer(query, "❌ لغو شد.")
+        if isinstance(pending, dict) and pending.get("day_idx") is not None:
+            await _render_season_note_day(
+                context, chat_id, pending["day_idx"], message_id
+            )
+        else:
+            await _render_season_notes(context, chat_id, message_id)
         return YUNA_ADMIN_PANEL
 
     # --- پک‌های پست ویژه کانال (فاز ۲ اصلاحیه: در هاب یونا) ---

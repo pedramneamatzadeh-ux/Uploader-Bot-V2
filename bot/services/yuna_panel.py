@@ -24,9 +24,9 @@ from ..config import config
 from ..constants import AIRING_DAYS, Msg, format_quality  # R52: نمایش بریسی کیفیت
 from ..database import db
 from ..keyboards import ib
-from ..utils import fmt_tehran, format_anime_title, track_user
+from ..utils import fmt_tehran, format_anime_title, parse_id_list, track_user
 from ..yuna_texts import pick_text
-from .group_panel import deliver_group_panel
+from .group_panel import deliver_group_panel, send_episode_files
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +177,10 @@ async def panel_link_url(
     return f"https://t.me/{username}?start={PANEL_START_ARG}"
 
 
-def home_keyboard(proactive_enabled: bool) -> InlineKeyboardMarkup:
+def home_keyboard(
+    proactive_enabled: bool,
+    continue_label: Optional[str] = None,
+) -> InlineKeyboardMarkup:
     """چیدمان دوتایی: دکمه‌های مرتبط کنار هم.
 
     ردیف‌ها: کتابخانه‌ی من (تاریخچه+علاقه‌مندی‌ها)، گرفتن انیمه
@@ -195,26 +198,34 @@ def home_keyboard(proactive_enabled: bool) -> InlineKeyboardMarkup:
     pro_label = (
         "🔔 پیام یونا: روشن" if proactive_enabled else "🔕 پیام یونا: خاموش"
     )
-    return InlineKeyboardMarkup(
+    rows: List[List[Any]] = [
         [
-            [
-                ib("🕘 تاریخچه من", callback_data="yuna:hist:0", style="primary"),
-                ib("⭐ علاقه‌مندی‌ها", callback_data="yuna:favs:0", style="primary"),
-            ],
-            [
-                ib("📥 درخواست انیمه", callback_data="yuna:req", style="primary"),
-                ib("🎲 یه انیمه انتخاب کن", callback_data="yuna:surprise", style="primary"),
-            ],
-            # فاز ۳: بخش «انیمه‌های این فصل» (بالای پشتیبانی/پیام یونا می‌ماند)
-            [ib("📺 انیمه‌های این فصل", callback_data="yuna:season", style="primary")],
-            [ib("💡 بدونید خوبه", callback_data="yuna:tips", style="primary")],
-            [
-                ib("🛟 پشتیبانی", callback_data="yuna:sup", style="success"),  # سبز (فقط این دو دکمه‌ی خانه)
-                ib(pro_label, callback_data="yuna:pro", style="success"),  # سبز
-            ],
-            [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
-        ]
-    )
+            ib("🕘 تاریخچه من", callback_data="yuna:hist:0", style="primary"),
+            ib("⭐ علاقه‌مندی‌ها", callback_data="yuna:favs:0", style="primary"),
+        ],
+        [
+            ib("📥 درخواست انیمه", callback_data="yuna:req", style="primary"),
+            ib("🎲 یه انیمه انتخاب کن", callback_data="yuna:surprise", style="primary"),
+        ],
+        # فاز ۳: بخش «انیمه‌های این فصل» (بالای پشتیبانی/پیام یونا می‌ماند)
+        [ib("📺 انیمه‌های این فصل", callback_data="yuna:season", style="primary")],
+        [ib("🔔 اعلان‌های من", callback_data="yuna:subs:0", style="primary")],
+    ]
+    # فاز ۴: «ادامه بده هوشمند» — فقط وقتی قسمت بعدِ انیمهٔ درحال پخش هست
+    if continue_label:
+        rows.append(
+            [ib(f"▶️ قسمت بعد: {continue_label}",
+                callback_data="yuna:continue", style="primary")]
+        )
+    rows += [
+        [ib("💡 بدونید خوبه", callback_data="yuna:tips", style="primary")],
+        [
+            ib("🛟 پشتیبانی", callback_data="yuna:sup", style="success"),  # سبز (فقط این دو دکمه‌ی خانه)
+            ib(pro_label, callback_data="yuna:pro", style="success"),  # سبز
+        ],
+        [ib("❌ بستن پنل", callback_data="yuna:close", style="danger")],
+    ]
+    return InlineKeyboardMarkup(rows)
 
 
 def _back_rows() -> List[List[Any]]:
@@ -621,7 +632,14 @@ async def open_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         proactive = db.get_yuna_proactive(user.id)
     except Exception:  # noqa: BLE001
         proactive = True
-    await _show(update, context, text, home_keyboard(proactive))
+    # فاز ۴: دکمهٔ «▶️ قسمت بعد» فقط وقتی کاندید هوشمند هست
+    continue_label = None
+    candidate = _continue_candidate(user.id)
+    if candidate:
+        continue_label = _short_title(candidate["anime_name"], 28)
+    await _show(
+        update, context, text, home_keyboard(proactive, continue_label)
+    )
 
 
 async def _close_panel_message(
@@ -694,6 +712,62 @@ def _item(state: Dict[str, Any], key: str, raw_idx: str) -> Optional[Dict[str, A
     return None
 
 
+def _continue_candidate(user_id: int) -> Optional[Dict[str, Any]]:
+    """فاز ۴ «ادامه بده هوشمند»: اگر آخرین دانلود کاربر انیمهٔ درحال پخشِ
+    فعالی باشد و قسمت بعدی‌اش در همان فصل موجود باشد، کاندید برمی‌گردد:
+    {ongoing_id, anime_name, season_num, part_num, anime_type, quality,
+    next_episode}."""
+    try:
+        last = db.get_last_download(user_id)
+    except Exception:  # noqa: BLE001 — خانهٔ پنل نباید بشکند
+        logger.debug("خواندن آخرین دانلود ناموفق بود", exc_info=True)
+        return None
+    if not last or not last.get("ongoing_anime_id"):
+        return None
+    ongoing_id = int(last["ongoing_anime_id"])
+    try:
+        ongoing = db.get_ongoing_anime(ongoing_id)
+        if not ongoing or (ongoing.get("status") or "active") != "active":
+            return None
+        eps = parse_id_list(last.get("episode_range") or "", allow_zero=True) or []
+        if not eps:
+            return None
+        next_ep = max(eps) + 1
+        group = {
+            "anime_name": last.get("anime_name") or "",
+            "season_num": last.get("season_num") or "",
+            "part_num": last.get("part_num") or "",
+            "anime_type": last.get("anime_type") or "",
+        }
+        qualities_ok = []
+        for q in db.get_group_qualities(group) or []:
+            quality = q.get("quality") or ""
+            for item in db.get_group_episodes(group, quality) or []:
+                ep_ids = (
+                    parse_id_list(item.get("episode_range") or "", allow_zero=True)
+                    or []
+                )
+                if next_ep in ep_ids:
+                    qualities_ok.append(quality)
+                    break
+        if not qualities_ok:
+            return None
+        last_quality = last.get("quality") or ""
+        quality = last_quality if last_quality in qualities_ok else qualities_ok[0]
+    except Exception:  # noqa: BLE001
+        logger.debug("محاسبهٔ قسمت بعد ناموفق بود", exc_info=True)
+        return None
+    return {
+        "ongoing_id": ongoing_id,
+        "anime_name": group["anime_name"],
+        "season_num": group["season_num"],
+        "part_num": group["part_num"],
+        "anime_type": group["anime_type"],
+        "quality": quality,
+        "next_episode": next_ep,
+    }
+
+
 async def _open_group(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -762,19 +836,32 @@ async def _render_history(
 # فاز ۳: «📺 انیمه‌های این فصل» — عنوان‌های درحال پخش به تفکیک روز پخش
 # ---------------------------------------------------------------------------
 def season_days_keyboard() -> InlineKeyboardMarkup:
-    rows = []
-    labels = list(AIRING_DAYS) + ["🕐 زمان پخش مشخص نیست"]
-    for idx in range(0, 8, 2):
-        row = []
-        for j in (idx, idx + 1):
-            row.append(
-                ib(
-                    labels[j],
-                    callback_data=f"yuna:season_day:{j}:0",
-                    style="primary",
-                )
+    """چیدمان روزها (درخواست مالک): فارسی از راست — شنبه سمت راست.
+
+    ردیف ۱ آبی (شنبه راست)، ردیف ۲ سبز، ردیف ۳ آبی، ردیف ۴ فقط جمعه
+    (سبز)، ردیف ۵ «زمان پخش مشخص نیست» (آبی). در کیبورد تلگرام اولین
+    دکمه چپ است؛ برای راست‌چین‌کردن هر جفت، ترتیب برعکس داده می‌شود.
+    """
+    def _day(idx: int, style: str):
+        return ib(
+            AIRING_DAYS[idx],
+            callback_data=f"yuna:season_day:{idx}:0",
+            style=style,
+        )
+
+    rows = [
+        [_day(1, "primary"), _day(0, "primary")],    # یکشنبه | شنبه(راست)
+        [_day(3, "success"), _day(2, "success")],    # سه‌شنبه | دوشنبه(راست)
+        [_day(5, "primary"), _day(4, "primary")],    # پنجشنبه | چهارشنبه(راست)
+        [_day(6, "success")],                        # جمعه (تکی)
+        [
+            ib(
+                "🕐 زمان پخش مشخص نیست",
+                callback_data="yuna:season_day:7:0",
+                style="primary",
             )
-        rows.append(row)
+        ],
+    ]
     rows += _back_rows()
     return InlineKeyboardMarkup(rows)
 
@@ -829,22 +916,46 @@ def season_day_keyboard(
     page: int,
     total_pages: int,
     day_idx: int,
+    back_to_day: bool = False,
+    subscribed_ids: Optional[set] = None,
 ) -> InlineKeyboardMarkup:
+    subscribed_ids = subscribed_ids or set()
     rows = []
     for row in rows_page:
+        ongoing_id = int(row.get("id") or 0)
+        is_sub = ongoing_id in subscribed_ids
         rows.append(
             [
                 ib(
                     _short_title(_season_title_label(row)),
-                    callback_data=f"yuna:season_open:{row.get('id')}",
+                    callback_data=f"yuna:season_open:{ongoing_id}",
+                    style="primary",
+                ),
+                # فاز ۴: تاگل اشتراک اعلان قسمت جدید
+                ib(
+                    "🔔 فعاله ✅" if is_sub else "🔔 خبرم کن",
+                    callback_data=(
+                        f"yuna:season_sub:{day_idx}:{page}:{ongoing_id}"
+                    ),
+                    style="success" if is_sub else "primary",
+                ),
+            ]
+        )
+    rows += _nav_rows(page, total_pages, f"yuna:season_cov:{day_idx}")
+    if back_to_day:
+        rows.append(
+            [
+                ib(
+                    "◀️ بازگشت به روز",
+                    callback_data=f"yuna:season_day:{day_idx}:0",
                     style="primary",
                 )
             ]
         )
-    rows += _nav_rows(page, total_pages, f"yuna:season_day:{day_idx}")
-    rows.append(
-        [ib("📺 همهٔ روزها", callback_data="yuna:season", style="primary")]
-    )
+    else:
+        rows.append(
+            [ib("📺 همهٔ روزها", callback_data="yuna:season", style="primary")]
+        )
     rows += _back_rows()
     return InlineKeyboardMarkup(rows)
 
@@ -854,26 +965,148 @@ def _short_title(text: str, limit: int = 40) -> str:
     return text[: limit - 1] + "…" if len(text) > limit else text
 
 
+def _season_day_value(idx: int) -> str:
+    idx = min(max(0, int(idx)), 7)
+    return AIRING_DAYS[idx] if idx < 7 else ""
+
+
+def _season_day_label(idx: int) -> str:
+    idx = min(max(0, int(idx)), 7)
+    return AIRING_DAYS[idx] if idx < 7 else "زمان پخش مشخص نیست"
+
+
 async def _render_season_day(
     update: Update,
     context,
     day_idx: int,
     page: int = 0,
 ) -> None:
+    """صفحه‌ی یک روز: اگر ادمین متن دستی گذاشته باشد همان متن + دو دکمه‌ی
+    «📥 درخواست انیمه» و «📺 انیمه‌هایی که پوشش می‌دیم»؛ وگرنه مستقیم
+    فهرست تحت پوشش (رفتار فاز ۳)."""
     day_idx = min(max(0, int(day_idx)), 7)
-    day_label = AIRING_DAYS[day_idx] if day_idx < 7 else "زمان پخش مشخص نیست"
-    day_value = AIRING_DAYS[day_idx] if day_idx < 7 else ""
+    day_value = _season_day_value(day_idx)
+    note = db.get_season_day_note(day_value)
+    if not note:
+        await _render_season_covered(update, context, day_idx, page)
+        return
+    day_label = _season_day_label(day_idx)
+    covered_total = len(db.get_ongoing_by_airing_day(day_value))
+    text = f"📺 انیمه‌های {day_label} این فصل:\n\n{note}"
+    keyboard = InlineKeyboardMarkup(
+        [
+            [ib("📥 درخواست انیمه", callback_data="yuna:req", style="primary")],
+            [
+                ib(
+                    f"📺 انیمه‌هایی که پوشش می‌دیم ({covered_total})",
+                    callback_data=f"yuna:season_cov:{day_idx}:0",
+                    style="primary",
+                )
+            ],
+            [ib("📺 همهٔ روزها", callback_data="yuna:season", style="primary")],
+        ]
+        + _back_rows()
+    )
+    await _show(update, context, text, keyboard)
+
+
+async def _render_season_covered(
+    update: Update,
+    context,
+    day_idx: int,
+    page: int = 0,
+) -> None:
+    """فهرست عنوان‌های تحت پوششِ یک روز (از جدول درحال‌پخش)."""
+    day_idx = min(max(0, int(day_idx)), 7)
+    day_label = _season_day_label(day_idx)
+    day_value = _season_day_value(day_idx)
     rows = db.get_ongoing_by_airing_day(day_value)
     total = len(rows)
     total_pages = max(1, (total + SEASON_PAGE_SIZE - 1) // SEASON_PAGE_SIZE)
     page = min(max(0, page), total_pages - 1)
     rows_page = rows[page * SEASON_PAGE_SIZE:(page + 1) * SEASON_PAGE_SIZE]
+    has_note = bool(db.get_season_day_note(day_value))
+    # فاز ۴: وضعیت اشتراک برای برچسب زنگوله‌ها
+    subscribed_ids = set()
+    user = update.effective_user
+    if user:
+        try:
+            subscribed_ids = {
+                int(r["id"])
+                for r in db.get_user_subscriptions(user.id)
+            }
+        except Exception:  # noqa: BLE001
+            subscribed_ids = set()
     await _show(
         update,
         context,
         season_day_text(rows_page, page, total_pages, total, day_label, context),
-        season_day_keyboard(rows_page, page, total_pages, day_idx),
+        season_day_keyboard(
+            rows_page, page, total_pages, day_idx,
+            back_to_day=has_note, subscribed_ids=subscribed_ids,
+        ),
     )
+
+
+async def _render_subs(
+    update: Update,
+    context,
+    user_id: int,
+    page: int = 0,
+) -> None:
+    """فاز ۴: بخش «🔔 اعلان‌های من» — کلید کلی + فهرست دنبال‌شده‌ها."""
+    enabled = db.get_ongoing_notifications(user_id)
+    all_rows = db.get_user_subscriptions(user_id)
+    total = len(all_rows)
+    total_pages = max(1, (total + SEASON_PAGE_SIZE - 1) // SEASON_PAGE_SIZE)
+    page = min(max(0, page), total_pages - 1)
+    rows_page = all_rows[page * SEASON_PAGE_SIZE:(page + 1) * SEASON_PAGE_SIZE]
+
+    lines = [
+        "🔔 اعلان‌های من",
+        "",
+        "وقتی قسمت جدید انیمه‌ای که دنبال می‌کنی بیاد، خبرت می‌کنم 🌿",
+        "",
+    ]
+    if not rows_page:
+        lines.append(
+            pick_text("subs_empty", context)
+            or "🔔 هنوز هیچ انیمه‌ای رو دنبال نمی‌کنی 🌿"
+        )
+    else:
+        base = page * SEASON_PAGE_SIZE
+        for offset, row in enumerate(rows_page):
+            lines.append(f"{base + offset + 1}. {_season_title_label(row)}")
+        lines += ["", f"📄 صفحه {page + 1} از {total_pages} • {total} عنوان دنبال‌شده"]
+
+    rows = [
+        [
+            ib(
+                "🔔 اعلان قسمت جدید: روشن ✅" if enabled else "🔕 اعلان قسمت جدید: خاموش",
+                callback_data=f"yuna:subs_toggle:{page}",
+                style="success" if enabled else "primary",
+            )
+        ]
+    ]
+    for row in rows_page:
+        ongoing_id = int(row.get("id") or 0)
+        rows.append(
+            [
+                ib(
+                    _short_title(_season_title_label(row)),
+                    callback_data=f"yuna:season_open:{ongoing_id}",
+                    style="primary",
+                ),
+                ib(
+                    "🗑️ حذف",
+                    callback_data=f"yuna:subs_del:{page}:{ongoing_id}",
+                    style="danger",
+                ),
+            ]
+        )
+    rows += _nav_rows(page, total_pages, "yuna:subs")
+    rows += _back_rows()
+    await _show(update, context, "\n".join(lines), InlineKeyboardMarkup(rows))
 
 
 async def _render_favorites(
@@ -1227,6 +1460,52 @@ async def handle_featured_callback(update, context) -> None:
     except TelegramError:
         pass
     return None
+
+
+async def notify_new_episode(
+    bot,
+    context,
+    ongoing_id: int,
+    anime_name: str,
+    episode_range: str,
+    group_url: Optional[str] = None,
+) -> None:
+    """فاز ۴: اعلان قسمت جدید به دنبال‌کننده‌های یک عنوان درحال پخش.
+
+    با فاصله‌ی ۱ ثانیه بین هر پیام (مثل پیام همگانی)؛ کاربرانی که
+    کلید کلی اعلانشان خاموش است در get_ongoing_subscribers نیستند.
+    کاربری که ربات را بلاک کرده باشد برایش 🔕 ثبت می‌شود."""
+    try:
+        subscribers = db.get_ongoing_subscribers(int(ongoing_id))
+    except Exception:  # noqa: BLE001 — اعلان نباید آپلود را بشکند
+        logger.debug("خواندن دنبال‌کننده‌ها ناموفق بود", exc_info=True)
+        return
+    if not subscribers:
+        return
+    template = (
+        pick_text("ongoing_new_episode", context)
+        or "🎬 قسمت جدید «{name}» اومد! 📺 قسمت‌ها: {episodes}"
+    )
+    text = (
+        template.replace("{name}", str(anime_name or ""))
+        .replace("{episodes}", str(episode_range or ""))
+    )
+    markup = None
+    if group_url:
+        markup = InlineKeyboardMarkup(
+            [[InlineKeyboardButton("📺 دیدن قسمت جدید", url=str(group_url))]]
+        )
+    for uid in subscribers:
+        try:
+            await bot.send_message(uid, text, reply_markup=markup)
+        except Forbidden:
+            try:
+                db.set_ongoing_notifications(uid, False)
+            except Exception:  # noqa: BLE001
+                pass
+        except TelegramError:
+            logger.debug("ارسال اعلان قسمت جدید به %s ناموفق بود", uid)
+        await asyncio.sleep(1)
 
 
 async def send_yuna_tip(
@@ -1851,6 +2130,99 @@ async def handle_yuna_callback(
         except ValueError:
             page = 0
         await _render_season_day(update, context, day_idx, page)
+        return
+
+    if data.startswith("yuna:season_cov:"):
+        await query.answer()
+        try:
+            day_idx = int(parts[2]) if len(parts) > 2 else 7
+        except ValueError:
+            day_idx = 7
+        try:
+            page = int(parts[3]) if len(parts) > 3 else 0
+        except ValueError:
+            page = 0
+        await _render_season_covered(update, context, day_idx, page)
+        return
+
+    # --- فاز ۴: اشتراک اعلان قسمت جدید (🔔 خبرم کن) ---
+    if data.startswith("yuna:season_sub:"):
+        # yuna:season_sub:{day_idx}:{page}:{ongoing_id}
+        try:
+            day_idx = int(parts[2])
+            page = int(parts[3])
+            ongoing_id = int(parts[4])
+        except (ValueError, IndexError):
+            await query.answer("❌ این دکمه منقضی شده است.", show_alert=True)
+            return
+        if db.is_subscribed_ongoing(user_id, ongoing_id):
+            db.unsubscribe_ongoing(user_id, ongoing_id)
+            await query.answer("🔕 دیگه خبرت نمی‌کنم")
+        else:
+            db.subscribe_ongoing(user_id, ongoing_id)
+            await query.answer("🔔 خبرت می‌کنم وقتی قسمت جدید بیاد 🌿")
+        await _render_season_covered(update, context, day_idx, page)
+        return
+
+    if data == "yuna:subs" or data.startswith("yuna:subs:"):
+        await query.answer()
+        try:
+            page = int(parts[2]) if len(parts) > 2 else 0
+        except ValueError:
+            page = 0
+        await _render_subs(update, context, user_id, page)
+        return
+
+    if data.startswith("yuna:subs_toggle:"):
+        try:
+            page = int(parts[2]) if len(parts) > 2 else 0
+        except ValueError:
+            page = 0
+        enabled = db.get_ongoing_notifications(user_id)
+        db.set_ongoing_notifications(user_id, not enabled)
+        await query.answer(
+            "🔕 اعلان‌ها خاموش شدند" if enabled else "🔔 اعلان‌ها روشن شدند 🌿"
+        )
+        await _render_subs(update, context, user_id, page)
+        return
+
+    if data.startswith("yuna:subs_del:"):
+        # yuna:subs_del:{page}:{ongoing_id}
+        try:
+            page = int(parts[2])
+            ongoing_id = int(parts[3])
+        except (ValueError, IndexError):
+            await query.answer("❌ این دکمه منقضی شده است.", show_alert=True)
+            return
+        db.unsubscribe_ongoing(user_id, ongoing_id)
+        await query.answer("🗑️ برداشته شد")
+        await _render_subs(update, context, user_id, page)
+        return
+
+    # --- فاز ۴: ادامه بده هوشمند (▶️ قسمت بعد) ---
+    if data == "yuna:continue":
+        candidate = _continue_candidate(user_id)
+        if not candidate:
+            await query.answer(
+                "🌿 قسمت بعدی‌ای برات پیدا نکردم؛ از تاریخچه انتخاب کن 🐾",
+                show_alert=True,
+            )
+            return
+        await query.answer("▶️ در حال ارسال قسمت بعد…")
+        link = db.get_or_create_group_link(
+            candidate["anime_name"],
+            candidate["season_num"],
+            candidate["part_num"],
+            candidate["anime_type"],
+        )
+        group = db.get_group_link(link["share_code"]) or link
+        await send_episode_files(
+            update,
+            context,
+            group,
+            candidate["quality"],
+            str(candidate["next_episode"]),
+        )
         return
 
     if data.startswith("yuna:season_open:"):

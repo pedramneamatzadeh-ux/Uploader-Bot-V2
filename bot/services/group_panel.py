@@ -22,6 +22,7 @@ from ..yuna_texts import pick_text
 from ..utils import (
     format_quality,  # R52
     is_other_season_name,  # R53
+    display_other_season,  # R55: «اسپین آف» قدیمی ⇒ «Spin-off»
     season_part_text,  # R53
     deletion_notice_text,
     format_anime_title,
@@ -56,30 +57,36 @@ def _episode_sort_key(episode: str) -> tuple:
 
 
 def _group_title(group: Dict[str, Any]) -> str:
-    """R53: عنوان فارسی و صریحِ پنل کاربر.
+    """عنوان پنل کاربر: فقط اسم نمایشی (««X»»).
 
-    ««X» — فصل 1 | پارت 1» / ««X» — OVA | 1» / ««X» — سینمایی شماره 2»
-    — پارت همیشه نوشته می‌شود (درخواست کاربر: «اونجا پارت رو ننوشته»)؛
-    برای فرعی‌ها به‌جای «پارت» فقط شماره می‌آید.
+    اصلاحیهٔ مالک (فاز ۴): فصل/پارت دیگر جلوی اسم نمی‌آید؛ خطِ جدا‌ی
+    «🏵 فصل: ...» بالای آمار کیفیت می‌نشیند (نگاه کنید به _season_line).
     """
     anime_name = group.get("anime_name") or ""
-    anime_type = group.get("anime_type") or ""
-    is_cinema = anime_type == "سینمایی"
     season = group.get("season_num") or ""
     part = group.get("part_num") or ""
     display = db.get_display_for(anime_name, season, part) or anime_name
+    return f"«{display}»"
 
-    if is_cinema:
-        return (
-            f"«{display}» — سینمایی شماره {season}"
-            if season
-            else f"«{display}» — سینمایی"
-        )
+
+def _season_line(group: Dict[str, Any]) -> str:
+    """متن بعد از «🏵 فصل: » — درخواست مالک:
+
+    سینمایی: «- سینمایی» / «- سینمایی 1» — سریالی: «1» / «4 - پارت 1» —
+    فرعی: «Special» / «Special 2» (شماره به‌جای پارت).
+    """
+    season = str(group.get("season_num") or "").strip()
+    part = str(group.get("part_num") or "").strip()
+    if part == "ندارد":
+        part = ""
+    if (group.get("anime_type") or "") == "سینمایی":
+        return f"- سینمایی {season}" if season else "- سینمایی"
     if is_other_season_name(season):
-        return f"«{display}» — {season_part_text(season, part)}"
-    text = f"«{display}» — فصل {season}" if season else f"«{display}»"
-    if part and part != "ندارد":
-        text += f" | پارت {part}"
+        shown = display_other_season(season)
+        return f"{shown} {part}" if part else shown
+    text = season or "-"
+    if part:
+        text = f"{text} - پارت {part}" if season else f"- پارت {part}"
     return text
 
 
@@ -219,7 +226,12 @@ def render_qualities(
     }
     max_count = max(counts.values()) if counts else 0
 
-    lines = [f"🎬 {title}", f"📊 {len(qualities)} کیفیت"]
+    lines = [
+        f"🎬 {title}",
+        "",
+        f"🏵 فصل: {_season_line(group)}",
+        f"📊 {len(qualities)} کیفیت",
+    ]
     if len(set(counts.values())) <= 1:
         # R52: تعداد همهٔ کیفیت‌ها برابر است ⇒ فقط جمع کل (بدون تفکیک)
         lines.append(f"📺 {max_count} قسمت")
@@ -292,6 +304,8 @@ def render_episodes(
     title = _group_title(group)
     lines = [
         f"🎬 {title}",
+        "",
+        f"🏵 فصل: {_season_line(group)}",
         f"📹 کیفیت: {format_quality(quality)}",  # R52
         f"📺 {len(episodes)} {'قسمت' if group.get('panel_split') else 'بازه قسمت'}"
         + (f" · صفحه {page + 1}/{pages}" if pages > 1 else ""),

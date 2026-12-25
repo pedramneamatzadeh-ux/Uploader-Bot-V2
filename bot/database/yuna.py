@@ -1091,6 +1091,56 @@ class YunaMixin:
             )
 
     # ------------------------------------------------------------------
+    # فاز ۴: کلید کلی اعلان قسمت جدید + آخرین دانلود (ادامه بده هوشمند)
+    # ------------------------------------------------------------------
+    def get_ongoing_notifications(self, user_id: int) -> bool:
+        """روشن بودن اعلان قسمت جدید برای کاربر (پیش‌فرض: روشن)."""
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT ongoing_notifications FROM users WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        if row is None or row[0] is None:
+            return True
+        return bool(row[0])
+
+    def set_ongoing_notifications(self, user_id: int, enabled: bool) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO users (user_id, ongoing_notifications)
+                VALUES (?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    ongoing_notifications = excluded.ongoing_notifications,
+                    last_activity = CURRENT_TIMESTAMP
+                """,
+                (user_id, 1 if enabled else 0),
+            )
+
+    def get_last_download(self, user_id: int) -> Optional[Dict[str, Any]]:
+        """آخرین دانلود کاربر (برای «▶️ قسمت بعد» هوشمند)."""
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT
+                    u.anime_name,
+                    COALESCE(u.anime_type, '') AS anime_type,
+                    COALESCE(u.season_num, '') AS season_num,
+                    COALESCE(u.part_num, '') AS part_num,
+                    u.quality,
+                    u.episode_range,
+                    u.ongoing_anime_id
+                FROM downloads d
+                JOIN uploads u ON u.session_id = d.session_id
+                WHERE d.user_id = ?
+                ORDER BY d.id DESC
+                LIMIT 1
+                """,
+                (int(user_id),),
+            ).fetchone()
+        return dict(row) if row else None
+
+    # ------------------------------------------------------------------
     # پیام‌های گاه‌به‌گاه (فاز ب۵): لاگ ارسال + نامزدهای واجد شرایط
     # ------------------------------------------------------------------
     def record_yuna_proactive(

@@ -58,7 +58,8 @@ class CoreMixin:
                     first_name TEXT,
                     last_name TEXT,
                     first_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    last_activity TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    last_activity TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    ongoing_notifications INTEGER DEFAULT 1
                 );
 
                 CREATE TABLE IF NOT EXISTS downloads (
@@ -267,6 +268,26 @@ class CoreMixin:
                 CREATE INDEX IF NOT EXISTS idx_featured_parts_pack
                     ON featured_post_parts(pack_id, part_order);
 
+                -- فاز ۴: اشتراک اعلان قسمت جدید انیمه‌های درحال پخش
+                CREATE TABLE IF NOT EXISTS ongoing_subscriptions (
+                    user_id INTEGER NOT NULL,
+                    ongoing_id INTEGER NOT NULL
+                        REFERENCES ongoing_animes(id) ON DELETE CASCADE,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, ongoing_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_ongoing_subs_anime
+                    ON ongoing_subscriptions(ongoing_id);
+
+                -- فاز ۳ اصلاحیه: متن دستی ادمین برای هر روز پخش (برای
+                -- انیمه‌هایی که پوشش نمی‌دهیم). day خالی = «زمان مشخص نیست»
+                CREATE TABLE IF NOT EXISTS season_day_notes (
+                    day TEXT PRIMARY KEY,
+                    note_text TEXT NOT NULL DEFAULT '',
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_group_links_code
                     ON group_links(share_code);
 
@@ -428,6 +449,11 @@ class CoreMixin:
                 ),
                 # فاز ۳: روز پخش هفتگی انیمهٔ درحال پخش (شنبه…جمعه؛ خالی=نامشخص)
                 "ALTER TABLE ongoing_animes ADD COLUMN airing_day TEXT",
+                # فاز ۴: کلید کلی اعلان قسمت جدید برای کاربر (پیش‌فرض روشن)
+                (
+                    "ALTER TABLE users "
+                    "ADD COLUMN ongoing_notifications INTEGER DEFAULT 1"
+                ),
             )
 
             for migration in migrations:
