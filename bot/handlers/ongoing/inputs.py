@@ -17,6 +17,7 @@ from ...constants import (
     ONGOING_EDIT,
     ONGOING_FIELD_MAP,
     ONGOING_LIST,
+    ONGOING_SEARCH,
     ONGOING_UPLOAD_CONFIRM,
     ONGOING_UPLOAD_DB_SELECT,
     ONGOING_UPLOAD_EPISODE,
@@ -51,7 +52,7 @@ from ...utils import (
 )
 
 from .cancel import handle_ongoing_text_cancel
-from .views import show_ongoing_anime_detail
+from .views import show_ongoing_anime_detail, show_ongoing_anime_list
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +130,35 @@ async def receive_ongoing_create_part(
     context.user_data["ongoing_manage"] = {"page": 0}
     await show_ongoing_anime_detail(update.message.chat_id, context, anime_id)
     return ONGOING_DETAIL
+
+
+@admin_only
+async def receive_ongoing_search(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> int:
+    """فاز ۱: دریافت متن جست‌وجوی انیمه درحال پخش (state = ONGOING_SEARCH)."""
+    chat_id = update.message.chat_id
+    text = (update.message.text or "").strip()
+
+    if text in ("/cancel", "لغو"):
+        await update.message.reply_text("❌ جستجو لغو شد.")
+        manage = context.user_data.get("ongoing_manage", {})
+        await show_ongoing_anime_list(chat_id, context, manage.get("page", 0))
+        return ONGOING_LIST
+
+    if not text:
+        await update.message.reply_text(
+            "⚠️ عبارت جستجو نمی‌تواند خالی باشد — دوباره وارد کن."
+        )
+        return ONGOING_SEARCH
+
+    manage = context.user_data.get("ongoing_manage", {})
+    manage["search_term"] = text
+    manage["page"] = 0
+    context.user_data["ongoing_manage"] = manage
+    await show_ongoing_anime_list(chat_id, context, 0)
+    return ONGOING_LIST
 
 
 @admin_only

@@ -12,6 +12,7 @@ from ..constants import (
     POST_MANAGE_DETAIL,
     POST_MANAGE_EDIT,
     POST_MANAGE_LIST,
+    POST_MANAGE_SEARCH,
     POST_UPLOAD_MESSAGES,
     POST_UPLOAD_NAME,
     Msg,
@@ -36,6 +37,12 @@ from ..utils import (
 
 logger = logging.getLogger(__name__)
 
+# فاز ۱: چرخهٔ مرتب‌سازی/فیلتر لیست پست‌ها (هم‌الگو با مدیریت فایل‌ها)
+POST_SORT_MODES = ["new", "old", "alpha"]
+POST_SORT_LABELS = {"new": "جدیدترین", "old": "قدیمی‌ترین", "alpha": "الفبایی"}
+POST_FILTER_MODES = ["all", "active", "inactive"]
+POST_FILTER_LABELS = {"all": "همه", "active": "فقط فعال", "inactive": "فقط غیرفعال"}
+
 
 @admin_only
 async def start_posts(
@@ -44,7 +51,9 @@ async def start_posts(
 ) -> int:
     """B9: ورود مستقیم به مدیریت پست‌ها (مشابه انیمه‌های درحال پخش)."""
     context.user_data.pop("post_upload", None)
-    context.user_data["post_manage"] = {"page": 0}
+    context.user_data["post_manage"] = {
+        "page": 0, "search_term": None, "sort": "new", "status_filter": "all",
+    }
     await show_post_list(update.message.chat_id, context, 0)
     return POST_MANAGE_LIST
 
@@ -172,7 +181,9 @@ async def cancel_posts(
 ) -> int:
     # B9: /cancel → بازگشت به لیست پست‌ها (پنل باز می‌ماند)
     context.user_data.pop("post_upload", None)
-    context.user_data["post_manage"] = {"page": 0}
+    context.user_data["post_manage"] = {
+        "page": 0, "search_term": None, "sort": "new", "status_filter": "all",
+    }
     await update.message.reply_text(
         "❌ عملیات لغو شد.",
         reply_markup=main_menu_for(update.effective_user.id),
@@ -187,18 +198,53 @@ async def show_post_list(
     page: int = 0,
 ) -> None:
     manage = context.user_data.get("post_manage", {})
-    items = db.get_all_posts(page)
-    total = db.count_all_posts()
+    # فاز ۱: جست‌وجو/مرتب‌سازی/فیلتر وضعیت (هم‌الگو با مدیریت فایل‌ها)
+    term = manage.get("search_term")
+    sort = manage.get("sort", "new")
+    status_filter = manage.get("status_filter", "all")
+    items = db.get_all_posts(
+        page, term=term, sort=sort, status_filter=status_filter
+    )
+    total = db.count_all_posts(term=term, status_filter=status_filter)
     pages = total_pages(total, config.PAGE_SIZE)
 
+    title = (
+        f"🔍 نتایج جستجو برای «{term}»:\n"
+        if term
+        else "📋 لیست پست‌ها:\n"
+    )
+
+    # ردیف‌های مشترک انتهای لیست: مرتب‌سازی/فیلتر ← جست‌وجو ← منوی اصلی
+    sort_filter_row = [
+        ib(
+            f"🔃 مرتب: {POST_SORT_LABELS.get(sort, 'جدیدترین')}",
+            callback_data="pm_sort",
+        ),
+        ib(
+            f"🎚 وضعیت: {POST_FILTER_LABELS.get(status_filter, 'همه')}",
+            callback_data="pm_filter",
+        ),
+    ]
+    search_row = [ib("🔍 جستجو", callback_data="pm_search")]
+    if term:
+        search_row.append(
+            ib("✖️ حذف جستجو", callback_data="pm_search_clear")
+        )
+
     if not items:
-        text = "📋 لیست پست‌ها:\n\nهنوز پستی ثبت نشده است."
+        text = title + (
+            "با فیلتر فعلی چیزی پیدا نشد. 😕"
+            if (term or status_filter != "all")
+            else "\nهنوز پستی ثبت نشده است."
+        )
         keyboard = [
             [ib("📤 آپلود پست جدید", callback_data="pm_upload_new")],
+            sort_filter_row,
+            search_row,
             [ib("🏠 منوی اصلی", callback_data="pm_back_menu")],
         ]
     else:
-        lines = ["📋 لیست پست‌ها:\n"]
+        lines = [title]
         keyboard = []
 
         delivery_stats = db.get_all_post_delivery_stats()
@@ -241,6 +287,8 @@ async def show_post_list(
         if nav:
             keyboard.append(nav)
 
+        keyboard.append(sort_filter_row)
+        keyboard.append(search_row)
         keyboard.append(
             [ib("🏠 منوی اصلی", callback_data="pm_back_menu")]
         )
@@ -283,18 +331,31 @@ async def show_post_detail(
     )
 
     toggle_label = "🚫 غیرفعال کن" if post["status"] == "active" else "✅ فعال کن"
+    toggle_style = "danger" if post["status"] == "active" else "success"
 
     keyboard = [
         [
-            ib(toggle_label, callback_data=f"pm_toggle:{post_id}"),
-            ib("🗑️ حذف", callback_data=f"pm_delete:{post_id}"),
+            ib(toggle_label, style=toggle_style,
+               callback_data=f"pm_toggle:{post_id}"),
+            ib("🗑️ حذف", style="danger",
+               callback_data=f"pm_delete:{post_id}"),
         ],
         [
-            ib("✏️ تغییر نام", callback_data=f"pm_rename:{post_id}"),
+            ib("✏️ تغییر نام", style="primary",
+               callback_data=f"pm_rename:{post_id}"),
             ib(
                 "📨 پیش‌نمایش پیام‌ها",
+                style="primary",
                 callback_data=f"pm_preview:{post_id}",
             ),
+        ],
+        [
+            # فاز ۱: کپی لینک اشتراک (لینک در هشدار callback نشان داده می‌شود)
+            ib(
+                "📋 کپی لینک",
+                style="primary",
+                callback_data=f"pm_copy_link:{post_id}",
+            )
         ],
         [
             ib("📋 بازگشت به لیست",
@@ -407,6 +468,34 @@ async def receive_post_rename(
 
 
 @admin_only
+async def receive_post_search(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> int:
+    """فاز ۱: دریافت متن جست‌وجوی نام پست (state = POST_MANAGE_SEARCH)."""
+    chat_id = update.message.chat_id
+    text = (update.message.text or "").strip()
+    manage = context.user_data.get("post_manage", {})
+
+    if text in ("/cancel", "لغو"):
+        await update.message.reply_text("❌ جستجو لغو شد.")
+        await show_post_list(chat_id, context, manage.get("page", 0))
+        return POST_MANAGE_LIST
+
+    if not text:
+        await update.message.reply_text(
+            "⚠️ عبارت جستجو نمی‌تواند خالی باشد — دوباره وارد کن."
+        )
+        return POST_MANAGE_SEARCH
+
+    manage["search_term"] = text
+    manage["page"] = 0
+    context.user_data["post_manage"] = manage
+    await show_post_list(chat_id, context, 0)
+    return POST_MANAGE_LIST
+
+
+@admin_only
 async def handle_post_manage_callback(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -452,6 +541,58 @@ async def handle_post_manage_callback(
         await show_post_list(chat_id, context, page)
         await query.answer()
         return POST_MANAGE_LIST
+
+    # --- فاز ۱: جست‌وجو / مرتب‌سازی / فیلتر وضعیت / کپی لینک ---
+    if data == "pm_search":
+        await query.edit_message_text(
+            "🔍 عبارت جستجو را وارد کن (بخشی از نام پست):\n\n"
+            "برای لغو، دکمهٔ «◀️ بازگشت» را بزن.",
+            reply_markup=InlineKeyboardMarkup(
+                [[ib("◀️ بازگشت", callback_data="pm_back_list")]]
+            ),
+        )
+        await query.answer()
+        return POST_MANAGE_SEARCH
+
+    if data == "pm_search_clear":
+        manage["search_term"] = None
+        manage["page"] = 0
+        context.user_data["post_manage"] = manage
+        await show_post_list(chat_id, context, 0)
+        await query.answer()
+        return POST_MANAGE_LIST
+
+    if data == "pm_sort":
+        current = manage.get("sort", "new")
+        idx = POST_SORT_MODES.index(current) if current in POST_SORT_MODES else -1
+        manage["sort"] = POST_SORT_MODES[(idx + 1) % len(POST_SORT_MODES)]
+        manage["page"] = 0
+        context.user_data["post_manage"] = manage
+        await show_post_list(chat_id, context, 0)
+        await query.answer()
+        return POST_MANAGE_LIST
+
+    if data == "pm_filter":
+        current = manage.get("status_filter", "all")
+        idx = (
+            POST_FILTER_MODES.index(current)
+            if current in POST_FILTER_MODES
+            else -1
+        )
+        manage["status_filter"] = POST_FILTER_MODES[
+            (idx + 1) % len(POST_FILTER_MODES)
+        ]
+        manage["page"] = 0
+        context.user_data["post_manage"] = manage
+        await show_post_list(chat_id, context, 0)
+        await query.answer()
+        return POST_MANAGE_LIST
+
+    if data.startswith("pm_copy_link:"):
+        post_id = data.split(":", 1)[1]
+        link = await build_download_link(context, post_id)
+        await query.answer(link, show_alert=True)
+        return POST_MANAGE_DETAIL
 
     if data.startswith("pm_view:"):
         post_id = data.split(":", 1)[1]

@@ -40,6 +40,7 @@ from ...utils import (
     get_database_name,
     go_to_main_menu,
     normalize_optional_text,
+    parse_id_list,
     parse_range,
     safe_edit_or_send,
     total_pages,
@@ -153,6 +154,21 @@ async def show_link_detail(
     toggle_label = "🚫 غیرفعال کن" if is_active else "✅ فعال کن"
     toggle_style = "danger" if is_active else "success"
 
+    # فاز ۱: دکمهٔ تکی‌کردن بازه — فقط وقتی هر دو فهرست چندتایی‌اند
+    _eps = parse_id_list(link.get("episode_range") or "", allow_zero=True) or []
+    _msgs = parse_id_list(link.get("channel_msg_range") or "") or []
+    split_row = (
+        [[
+            ib(
+                "✂️ تکی‌کردن بازه",
+                callback_data=f"mg_split:{session_id}",
+                style="primary",
+            )
+        ]]
+        if len(_eps) > 1 and len(_msgs) > 1
+        else []
+    )
+
     if is_cinema:
         keyboard = [
             [
@@ -251,6 +267,18 @@ async def show_link_detail(
                     "🏠 منوی اصلی", callback_data="back_to_main"),
             ],
         ]
+
+    if split_row:
+        # درج بعد از ردیف «ویرایش کیفیت/محدوده» (جای ثابت در هر دو چیدمان)
+        for _i, _row in enumerate(keyboard):
+            if any(
+                str(getattr(b, "callback_data", "") or "").startswith(
+                    "edit:channel:"
+                )
+                for b in _row
+            ):
+                keyboard.insert(_i + 1, split_row[0])
+                break
 
     manage = _manage(context)
     # B16: جزئیات هم روی همان پیام پنل (list_message_id) ویرایش

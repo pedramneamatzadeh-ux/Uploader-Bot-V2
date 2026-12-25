@@ -44,8 +44,12 @@ from ...utils import (
     get_default_channel_chat_id,
     go_to_main_menu,
     register_panel_message,
+    clear_forward_range,
+    forward_range_step,
+    forwarded_channel_message_id,
+    is_forwarded_message,
+    normalize_channel_input,
     normalize_digits,
-    normalize_id_list_text,
     normalize_optional_text,
     validate_anime_name,
     validate_channel_input,
@@ -161,14 +165,36 @@ async def multi_quality_channel_range(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> int:
-    if not update.message or not update.message.text:
+    if not update.message:
         return MULTI_QUALITY_CHANNEL
 
-    text = update.message.text.strip()
-    if text == CANCEL_TEXT:
-        return await cancel_upload(update, context)
-
-    text = normalize_digits(text)
+    # فاز ۱: فوروارد پیام/فایل اول و آخر کانال (دومرحله‌ای)
+    fwd_id = forwarded_channel_message_id(update.message)
+    if fwd_id is not None:
+        step = forward_range_step(context, "upload_multi", fwd_id)
+        if isinstance(step, int):
+            await update.message.reply_text(
+                f"📩 پیام اول کانال ثبت شد: {step}\n"
+                "حالا پیام/فایل **آخر** کانال را هم فوروارد کن.",
+                reply_markup=UPLOAD_CANCEL_INLINE,
+            )
+            return MULTI_QUALITY_CHANNEL
+        text = step
+    elif is_forwarded_message(update.message):
+        await update.message.reply_text(
+            "⚠️ این فوروارد از کانال نیست؛ پیام/فایل کانال را فوروارد کن "
+            "یا عدد/لینک بفرست.",
+            reply_markup=UPLOAD_CANCEL_INLINE,
+        )
+        return MULTI_QUALITY_CHANNEL
+    else:
+        if not update.message.text:
+            return MULTI_QUALITY_CHANNEL
+        clear_forward_range(context, "upload_multi")
+        text = update.message.text.strip()
+        if text == CANCEL_TEXT:
+            return await cancel_upload(update, context)
+        text = normalize_digits(text)
     valid, error = validate_channel_input(text)
     if not valid:
         await update.message.reply_text(
@@ -186,8 +212,8 @@ async def multi_quality_channel_range(
     context.user_data.setdefault("qualities", []).append(
         {
             "quality": quality,
-            # R22: ذخیرهٔ یکدست متن آیدی‌ها
-            "channel_msg_range": normalize_id_list_text(text),
+            # R22 + فاز ۱: ذخیرهٔ یکدست (لینک/فوروارد هم به بازه عددی تبدیل می‌شود)
+            "channel_msg_range": normalize_channel_input(text),
         }
     )
 

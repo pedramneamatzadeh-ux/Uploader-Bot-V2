@@ -49,9 +49,14 @@ from ...utils import (
     register_panel_message,
     build_download_link,
     build_group_link,
+    clear_forward_range,
     fmt_tehran,
+    forward_range_step,
+    forwarded_channel_message_id,
     get_default_channel_chat_id,
     go_to_ongoing_list,
+    is_forwarded_message,
+    normalize_channel_input,
     normalize_id_list_text,
     normalize_optional_text,
     safe_edit_or_send,
@@ -446,10 +451,34 @@ async def receive_ongoing_single_range(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> int:
-    text = update.message.text.strip()
-    cancel_state = await handle_ongoing_text_cancel(update, context, text)
-    if cancel_state is not None:
-        return cancel_state
+    if not update.message:
+        return ONGOING_UPLOAD_SINGLE_RANGE
+
+    # فاز ۱: فوروارد پیام/فایل اول و آخر کانال (دومرحله‌ای)
+    fwd_id = forwarded_channel_message_id(update.message)
+    if fwd_id is not None:
+        step = forward_range_step(context, "og_single", fwd_id)
+        if isinstance(step, int):
+            await update.message.reply_text(
+                f"📩 پیام اول کانال ثبت شد: {step}\n"
+                "حالا پیام/فایل **آخر** کانال را هم فوروارد کن."
+            )
+            return ONGOING_UPLOAD_SINGLE_RANGE
+        text = step
+    elif is_forwarded_message(update.message):
+        await update.message.reply_text(
+            "⚠️ این فوروارد از کانال نیست؛ پیام/فایل کانال را فوروارد کن "
+            "یا عدد/لینک بفرست."
+        )
+        return ONGOING_UPLOAD_SINGLE_RANGE
+    else:
+        if not update.message.text:
+            return ONGOING_UPLOAD_SINGLE_RANGE
+        clear_forward_range(context, "og_single")
+        text = update.message.text.strip()
+        cancel_state = await handle_ongoing_text_cancel(update, context, text)
+        if cancel_state is not None:
+            return cancel_state
 
     valid, error = validate_channel_input(text)
     if not valid:
@@ -457,8 +486,8 @@ async def receive_ongoing_single_range(
         return ONGOING_UPLOAD_SINGLE_RANGE
 
     upload = context.user_data.setdefault("ongoing_upload", {})
-    # R22: ذخیرهٔ یکدست متن آیدی‌ها (ارقام انگلیسی، بدون فاصله)
-    upload["channel_msg_range"] = normalize_id_list_text(text)
+    # R22 + فاز ۱: ذخیرهٔ یکدست (لینک/فوروارد هم به بازه عددی تبدیل می‌شود)
+    upload["channel_msg_range"] = normalize_channel_input(text)
 
     await show_ongoing_upload_confirm(update.message, context)
     return ONGOING_UPLOAD_CONFIRM
@@ -493,10 +522,34 @@ async def receive_ongoing_multi_range(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> int:
-    text = update.message.text.strip()
-    cancel_state = await handle_ongoing_text_cancel(update, context, text)
-    if cancel_state is not None:
-        return cancel_state
+    if not update.message:
+        return ONGOING_UPLOAD_MULTI_RANGE
+
+    # فاز ۱: فوروارد پیام/فایل اول و آخر کانال (دومرحله‌ای)
+    fwd_id = forwarded_channel_message_id(update.message)
+    if fwd_id is not None:
+        step = forward_range_step(context, "og_multi", fwd_id)
+        if isinstance(step, int):
+            await update.message.reply_text(
+                f"📩 پیام اول کانال ثبت شد: {step}\n"
+                "حالا پیام/فایل **آخر** کانال را هم فوروارد کن."
+            )
+            return ONGOING_UPLOAD_MULTI_RANGE
+        text = step
+    elif is_forwarded_message(update.message):
+        await update.message.reply_text(
+            "⚠️ این فوروارد از کانال نیست؛ پیام/فایل کانال را فوروارد کن "
+            "یا عدد/لینک بفرست."
+        )
+        return ONGOING_UPLOAD_MULTI_RANGE
+    else:
+        if not update.message.text:
+            return ONGOING_UPLOAD_MULTI_RANGE
+        clear_forward_range(context, "og_multi")
+        text = update.message.text.strip()
+        cancel_state = await handle_ongoing_text_cancel(update, context, text)
+        if cancel_state is not None:
+            return cancel_state
 
     valid, error = validate_channel_input(text)
     if not valid:
@@ -513,7 +566,7 @@ async def receive_ongoing_multi_range(
 
     upload["qualities"].append({
         "quality": quality,
-        "channel_msg_range": normalize_id_list_text(text),
+        "channel_msg_range": normalize_channel_input(text),
     })
 
     if "og_std_sequence" in context.user_data:

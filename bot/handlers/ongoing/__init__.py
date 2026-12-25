@@ -65,6 +65,7 @@ from .upload import ogup_bluray_multi
 from .inputs import receive_ongoing_create_name
 from .inputs import receive_ongoing_create_part
 from .inputs import receive_ongoing_create_season
+from .inputs import receive_ongoing_search
 from .upload import receive_ongoing_multi_range
 from .upload import receive_ongoing_single_range
 from .upload import receive_ongoing_upload_episode
@@ -87,6 +88,7 @@ __all__ = [
     "receive_ongoing_create_name",
     "receive_ongoing_create_part",
     "receive_ongoing_create_season",
+    "receive_ongoing_search",
     "receive_ongoing_multi_range",
     "receive_ongoing_single_range",
     "receive_ongoing_upload_episode",

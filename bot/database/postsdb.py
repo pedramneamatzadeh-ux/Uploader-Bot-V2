@@ -111,10 +111,31 @@ class PostsMixin:
     def get_all_posts(
         self,
         page: int = 0,
+        term: Optional[str] = None,
+        sort: str = "new",
+        status_filter: str = "all",
     ) -> List[Dict[str, Any]]:
+        """فاز ۱: جست‌وجو/مرتب‌سازی/فیلتر وضعیت مثل لیست مدیریت فایل‌ها.
+        sort: «new» (تازه) | «old» (قدیمی) | «alpha» (الفبایی)."""
+        order = {
+            "new": "created_at DESC",
+            "old": "created_at ASC",
+            "alpha": "post_name COLLATE NOCASE ASC",
+        }.get(sort, "created_at DESC")
+        where = []
+        params: List[Any] = []
+        if term:
+            where.append("post_name LIKE ?")
+            params.append(f"%{term}%")
+        if status_filter in ("active", "inactive"):
+            where.append("COALESCE(status, 'active') = ?")
+            params.append(status_filter)
+        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+        params.extend([config.PAGE_SIZE, page * config.PAGE_SIZE])
+
         with self.connect() as connection:
             rows = connection.execute(
-                """
+                f"""
                 SELECT
                     post_id,
                     post_name,
@@ -122,21 +143,34 @@ class PostsMixin:
                     COALESCE(status, 'active') AS status,
                     created_at
                 FROM posts
-                ORDER BY created_at DESC
+                {where_sql}
+                ORDER BY {order}
                 LIMIT ? OFFSET ?
                 """,
-                (
-                    config.PAGE_SIZE,
-                    page * config.PAGE_SIZE,
-                ),
+                tuple(params),
             ).fetchall()
 
         return [dict(row) for row in rows]
 
-    def count_all_posts(self) -> int:
+    def count_all_posts(
+        self,
+        term: Optional[str] = None,
+        status_filter: str = "all",
+    ) -> int:
+        where = []
+        params: List[Any] = []
+        if term:
+            where.append("post_name LIKE ?")
+            params.append(f"%{term}%")
+        if status_filter in ("active", "inactive"):
+            where.append("COALESCE(status, 'active') = ?")
+            params.append(status_filter)
+        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+
         with self.connect() as connection:
             return connection.execute(
-                "SELECT COUNT(*) FROM posts"
+                f"SELECT COUNT(*) FROM posts {where_sql}",
+                tuple(params),
             ).fetchone()[0]
 
     def toggle_post_status(
