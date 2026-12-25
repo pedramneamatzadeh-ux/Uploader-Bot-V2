@@ -141,6 +141,12 @@ async def show_ongoing_anime_list(
                 lines.append(
                     f"{idx}. {icon} {item['anime_name']} | فصل {season} | پارت {part}"
                 )
+            # ۲.۰.۱: آخرین قسمت آپلودشدهٔ همین عنوان هم همان‌جا دیده شود
+            last_ep = db.get_last_uploaded_episode(
+                item["anime_name"], item.get("season_num"), item.get("part_num")
+            )
+            if last_ep:
+                lines.append(f"   📺 آخرین قسمت آپلودشده: {last_ep}")
             short = item["anime_name"]
             if len(short) > 20:
                 short = short[:17] + "..."
@@ -199,16 +205,26 @@ async def show_ongoing_day_picker(
     current_idx = (
         AIRING_DAYS.index(current_day) if current_day in AIRING_DAYS else 7
     )
-    labels = list(AIRING_DAYS) + ["🕐 مشخص نیست"]
+    # ۲.۰: چیدمان و رنگ‌ها دقیقاً مثل پنل کاربری یونا (season_days_keyboard):
+    # ردیف۱ آبی، ردیف۲ سبز، ردیف۳ آبی، جمعهٔ تکی سبز، نامشخص آبی.
+    # (اولین دکمه در تلگرام سمت چپ است؛ جفت‌ها برعکس‌اند تا شنبه راست بیاید.)
+    labels = list(AIRING_DAYS) + ["🕐 انیمه‌های با زمان پخش نامشخص"]
+    day_rows = [
+        [(1, "primary"), (0, "primary")],    # شنبه راست، یکشنبه چپ
+        [(3, "success"), (2, "success")],    # دوشنبه راست، سه‌شنبه چپ
+        [(5, "primary"), (4, "primary")],    # چهارشنبه راست، پنجشنبه چپ
+        [(6, "success")],                     # جمعه (تکی)
+        [(7, "primary")],                     # نامشخص
+    ]
     keyboard = []
-    for base in range(0, 8, 2):
+    for pairs in day_rows:
         row = []
-        for idx in (base, base + 1):
+        for idx, style in pairs:
             mark = " ✅" if idx == current_idx else ""
             row.append(
                 ib(
                     f"{labels[idx]}{mark}",
-                    "primary",
+                    style,
                     callback_data=f"og_dayset:{anime_id}:{idx}",
                 )
             )
@@ -282,6 +298,7 @@ async def show_ongoing_anime_detail(
         f"📊 وضعیت: {status_text}\n"
         f"⏳ پخش لینک‌ها: {'اتمام پخش 🏁' if is_finished else 'درحال پخش'}\n"
         f"📅 روز پخش: {item.get('airing_day') or 'مشخص نیست'}\n"
+        f"📺 آخرین قسمت آپلودشده: {db.get_last_uploaded_episode(triple_name, triple_season, triple_part) or '—'}\n"
         f"👤 ثبت‌کننده: {item['admin_id']}\n"
         f"📅 ایجاد: {fmt_tehran(item['created_at'])}\n"
         f"♻️ بروزرسانی: {fmt_tehran(item['updated_at'])}"
@@ -295,20 +312,20 @@ async def show_ongoing_anime_detail(
         ]
     else:
         finish_row = [
-            ib("🏁 اتمام پخش این انیمه", "success", callback_data=f"og_finish:{anime_id}")
+            ib("🏁 اتمام پخش این انیمه", "primary", callback_data=f"og_finish:{anime_id}")
         ]
 
     keyboard = [
         [
-            ib("✏️ ویرایش نام", "success", callback_data=f"og_edit:name:{anime_id}"),
-            ib("🔢 ویرایش فصل", "success", callback_data=f"og_edit:season:{anime_id}"),
+            ib("✏️ ویرایش نام", "primary", callback_data=f"og_edit:name:{anime_id}"),
+            ib("🔢 ویرایش فصل", "primary", callback_data=f"og_edit:season:{anime_id}"),
         ],
         [
-            ib("📦 ویرایش پارت", "success", callback_data=f"og_edit:part:{anime_id}"),
-            ib("📤 آپلود قسمت", "success", callback_data=f"og_upload_for:{anime_id}"),
+            ib("📦 ویرایش پارت", "primary", callback_data=f"og_edit:part:{anime_id}"),
+            ib("📤 آپلود قسمت", "primary", callback_data=f"og_upload_for:{anime_id}"),
         ],
         [
-            ib(toggle_label, "success", callback_data=f"og_toggle:{anime_id}"),
+            ib(toggle_label, "primary", callback_data=f"og_toggle:{anime_id}"),
             ib("🗑️ حذف", "danger", callback_data=f"og_delete:{anime_id}"),
         ],
         finish_row,
@@ -316,7 +333,7 @@ async def show_ongoing_anime_detail(
             # فاز ۱: لینک فصل (کپی لینک/کد اشتراک)
             ib(
                 "🔗 لینک این فصل",
-                "success",
+                "primary",
                 callback_data=f"og_group_link:{anime_id}",
             )
         ],

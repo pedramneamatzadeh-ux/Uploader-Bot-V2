@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -715,6 +716,56 @@ class UploadsMixin:
                 """,
                 (anime_name, season_num, part_num),
             ).fetchone()[0]
+
+    def get_last_uploaded_episode(
+        self,
+        anime_name: str,
+        season_num: Optional[str],
+        part_num: Optional[str],
+    ) -> str:
+        """بزرگ‌ترین شماره/کد قسمتِ آپلودشده برای این نام+فصل+پارت ('' اگر هیچ).
+
+        روی همهٔ لینک‌های همان سه‌گانه (آپلود معمولی و درحال‌پخش) حساب می‌کند:
+        بازهٔ «1-12» یعنی ۱۲، فهرست «1,3,7» یعنی ۷ و کد آزاد فرعی‌ها
+        («20.5»/«19R») با عدد ابتدای کد مقایسه می‌شود و خودِ کد برمی‌گردد.
+        """
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT episode_range
+                FROM uploads
+                WHERE
+                    anime_name = ?
+                    AND COALESCE(season_num, '') = COALESCE(?, '')
+                    AND COALESCE(part_num, '') = COALESCE(?, '')
+                """,
+                (anime_name, season_num, part_num),
+            ).fetchall()
+        best_value: Optional[float] = None
+        best_display = ""
+        for row in rows:
+            raw = str(row["episode_range"] or "").strip()
+            if not raw:
+                continue
+            for token in re.split(r"[,\s]+", raw):
+                token = token.strip()
+                if not token:
+                    continue
+                # بازه: انتهای بازه ملاک است («1-12» ← 12)؛ منفیِ تنها رد می‌شود
+                candidate = token.rsplit("-", 1)[-1].strip()
+                if not candidate:
+                    continue
+                match = re.match(r"(\d+(?:\.\d+)?)", candidate)
+                if not match:
+                    continue
+                try:
+                    value = float(match.group(1))
+                except ValueError:
+                    continue
+                if best_value is None or value > best_value:
+                    best_value = value
+                    best_display = candidate
+        return best_display
 
     def count_finished_uploads(
         self,

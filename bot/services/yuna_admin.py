@@ -1178,6 +1178,7 @@ def _feat_list_text(page: int) -> str:
         "📨 <b>پست‌های ویژهٔ کانال</b>",
         "این پک‌ها گاهی در پیام گاه‌به‌گاهِ یونا به کاربرها پیشنهاد می‌شوند.",
         f"🎲 شیوهٔ انتخاب: {html.escape(_feat_mode_label(settings['mode']))}",
+        f"📊 درصد ارسال پیشنهاد ویژه: {db.featured_suggestion_percent()}٪",
     ]
     if settings["mode"] == "pinned" and settings["pinned_id"]:
         pinned = db.get_featured_pack(int(settings["pinned_id"]))
@@ -1199,6 +1200,8 @@ def _feat_list_text(page: int) -> str:
             f"{idx}. {icon}{star} {_feat_escape(pack['title'])}"
             f" — 🏷 {_feat_escape(pack.get('category') or '—')}"
             f" — 📚 {pack['parts_count']} پارت"
+            f" — 💬 {int(pack.get('messages_count') or 0)}"
+            f" — 🎨 {int(pack.get('stickers_count') or 0)} استیکر"
         )
     return "\n".join(lines)
 
@@ -1242,6 +1245,15 @@ def _feat_list_keyboard(page: int) -> InlineKeyboardMarkup:
                style="primary"),
         ]
     )
+    rows.append(
+        [
+            ib(
+                f"📊 درصد پیشنهاد: {db.featured_suggestion_percent()}٪",
+                callback_data="yadmin:feat_pct",
+                style="primary",
+            )
+        ]
+    )
     rows.append([ib("🔙 بازگشت به بخش یونا", callback_data="yadmin:home")])
     return InlineKeyboardMarkup(rows)
 
@@ -1260,6 +1272,19 @@ def _feat_detail_text(pack: Dict[str, Any]) -> str:
         f"⭐ منتخب: {star_text}",
         f"📚 تعداد پارت: {len(parts)}",
     ]
+    _extras = db.featured_pack_extras(int(pack["id"]))
+    lines.append(
+        f"💬 پیام پیشنهاد اختصاصی این پک: {_extras['messages']} تا"
+        + (
+            " (تصادفی یکی فرستاده می‌شود)"
+            if _extras["messages"]
+            else " (هنوز اختصاصی ندارد؛ متن عمومی یونا می‌رود)"
+        )
+    )
+    lines.append(
+        f"🏷 استیکر این پک: {_extras['stickers']} استیکر"
+        f" در {_extras['categories']} دسته"
+    )
     if (
         settings["mode"] == "pinned"
         and int(settings["pinned_id"] or 0) == int(pack["id"])
@@ -1314,6 +1339,17 @@ def _feat_detail_keyboard(
                style="primary"),
             ib("🏷 تغییر دسته",
                callback_data=f"yadmin:feat_cat:{pack_id}",
+               style="primary"),
+        ]
+    )
+    _extras = db.featured_pack_extras(pack_id)
+    rows.append(
+        [
+            ib(f"🏷️ استیکرهای پک ({_extras['stickers']})",
+               callback_data=f"yadmin:feat_stickers:{pack_id}",
+               style="primary"),
+            ib(f"💬 پیام‌های پیشنهاد ({_extras['messages']})",
+               callback_data=f"yadmin:feat_msgs:{pack_id}",
                style="primary"),
         ]
     )
@@ -1538,6 +1574,261 @@ async def _render_feat_pinpick(context, chat_id, page, message_id=None) -> None:
     )
 
 
+# ---------------------------------------------------------------------------
+# ۲.۰.۱: درصد ارسال پیشنهاد + استیکرها و پیام‌های اختصاصی هر پک
+# ---------------------------------------------------------------------------
+def _feat_pct_text() -> str:
+    percent = db.featured_suggestion_percent()
+    return "\n".join(
+        [
+            "📊 <b>درصد ارسال پیشنهاد پست ویژه</b>",
+            "",
+            "از هر پیام گاه‌به‌گاهِ یونا، با این درصد «پیشنهاد پست ویژه» "
+            "فرستاده می‌شود و بقیه متن‌های چرخان‌اند "
+            "(فقط وقتی پک فعالِ ندیده‌شده برای کاربر باشد).",
+            "",
+            f"فعلی: {percent}٪",
+        ]
+    )
+
+
+def _feat_pct_keyboard() -> InlineKeyboardMarkup:
+    current = db.featured_suggestion_percent()
+    rows = []
+    presets = [0, 10, 25, 50, 75, 100]
+    for i in range(0, len(presets), 3):
+        row = []
+        for value in presets[i:i + 3]:
+            mark = " ✅" if value == current else ""
+            row.append(
+                ib(
+                    f"{value}٪{mark}",
+                    callback_data=f"yadmin:feat_pctset:{value}",
+                    style="success" if value == current else "primary",
+                )
+            )
+        rows.append(row)
+    rows.append([ib("🔙 بازگشت به فهرست پک‌ها", callback_data="yadmin:feat")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _feat_stickers_text(pack: Dict[str, Any], categories: list) -> str:
+    lines = [
+        "🏷️ <b>استیکرهای این پک</b>",
+        "",
+        f"📨 {_feat_escape(pack.get('title') or 'پک')}",
+        "",
+        "وقتی یونا این پک را پیشنهاد می‌دهد، یکی از استیکرهای این "
+        "دسته‌ها (تصادفی) قبل از پیام پیشنهاد فرستاده می‌شود. "
+        "برای دیدن/افزودن/حذف استیکرهای هر دسته روش بزن:",
+    ]
+    if not categories:
+        lines.append("")
+        lines.append("هنوز دستهٔ استیکری ثبت نشده است.")
+    for idx, cat in enumerate(categories, start=1):
+        lines.append(
+            f"{idx}. {_feat_escape(cat['name'])}"
+            f" — {int(cat.get('stickers_count') or 0)} استیکر"
+        )
+    return "\n".join(lines)
+
+
+def _feat_stickers_keyboard(
+    pack_id: int, categories: list
+) -> InlineKeyboardMarkup:
+    rows = []
+    for cat in categories:
+        rows.append(
+            [
+                ib(
+                    f"🏷 {_short(cat['name'], 24)}"
+                    f" ({int(cat.get('stickers_count') or 0)} استیکر)",
+                    callback_data=f"yadmin:feat_stcat:{cat['id']}",
+                    style="primary",
+                )
+            ]
+        )
+    rows.append(
+        [
+            ib(
+                "➕ دستهٔ تازه",
+                callback_data=f"yadmin:feat_stcat_new:{pack_id}",
+                style="success",
+            )
+        ]
+    )
+    rows.append(
+        [ib("🔙 بازگشت به پک", callback_data=f"yadmin:feat_view:{pack_id}")]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+def _feat_stcat_text(
+    pack: Dict[str, Any], category: Dict[str, Any], stickers: list
+) -> str:
+    lines = [
+        "🏷️ <b>دستهٔ استیکر پک</b>",
+        "",
+        f"📨 {_feat_escape(pack.get('title') or 'پک')}",
+        f"🏷 دسته: {_feat_escape(category.get('name') or '—')}",
+        f"🎨 تعداد استیکر: {len(stickers)}",
+        "",
+    ]
+    if not stickers:
+        lines.append("هنوز استیکری ندارد — با «افزودن استیکر» شروع کن.")
+    else:
+        lines.append("برای حذف هر استیکر روی دکمه‌اش بزن:")
+        for idx, st in enumerate(stickers, start=1):
+            lines.append(
+                f"{idx}. <code>{_feat_escape(st['file_id'][:24])}</code>"
+            )
+    return "\n".join(lines)
+
+
+def _feat_stcat_keyboard(
+    pack_id: int, category_id: int, stickers: list
+) -> InlineKeyboardMarkup:
+    rows = []
+    for idx, st in enumerate(stickers, start=1):
+        rows.append(
+            [
+                ib(
+                    f"🗑️ حذف استیکر {idx}",
+                    callback_data=f"yadmin:feat_stdel:{st['id']}",
+                    style="danger",
+                )
+            ]
+        )
+    rows.append(
+        [
+            ib(
+                "➕ افزودن استیکر",
+                callback_data=f"yadmin:feat_stadd:{category_id}",
+                style="success",
+            ),
+            ib(
+                "🗑️ حذف دسته",
+                callback_data=f"yadmin:feat_stcat_del:{category_id}",
+                style="danger",
+            ),
+        ]
+    )
+    rows.append(
+        [
+            ib(
+                "🔙 بازگشت به استیکرها",
+                callback_data=f"yadmin:feat_stickers:{pack_id}",
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+def _feat_msgs_text(pack: Dict[str, Any], messages: list) -> str:
+    lines = [
+        "💬 <b>پیام‌های پیشنهاد این پک</b>",
+        "",
+        f"📨 {_feat_escape(pack.get('title') or 'پک')}",
+        "",
+        "وقتی یونا این پک را پیشنهاد می‌دهد، یکی از این پیام‌ها (تصادفی) "
+        "بالای پیشنهاد می‌رود. اگر هیچ پیامی نباشد، متن‌های عمومیِ "
+        "«پیشنهاد پست ویژه» یونا استفاده می‌شود.",
+    ]
+    if not messages:
+        lines.append("")
+        lines.append("هنوز پیام اختصاصی ندارد.")
+    for idx, msg in enumerate(messages, start=1):
+        lines.append("")
+        lines.append(f"{idx}. {_feat_escape(msg['text'])}")
+    return "\n".join(lines)
+
+
+def _feat_msgs_keyboard(
+    pack_id: int, messages: list
+) -> InlineKeyboardMarkup:
+    rows = []
+    for idx, msg in enumerate(messages, start=1):
+        rows.append(
+            [
+                ib(
+                    f"🗑️ حذف پیام {idx}: {_short(msg['text'], 24)}",
+                    callback_data=f"yadmin:feat_msgdel:{msg['id']}",
+                    style="danger",
+                )
+            ]
+        )
+    rows.append(
+        [
+            ib(
+                "➕ پیام تازه",
+                callback_data=f"yadmin:feat_msg_new:{pack_id}",
+                style="success",
+            )
+        ]
+    )
+    rows.append(
+        [ib("🔙 بازگشت به پک", callback_data=f"yadmin:feat_view:{pack_id}")]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+async def _render_feat_pct(context, chat_id, message_id=None) -> None:
+    await _render(
+        context, chat_id, _feat_pct_text(), _feat_pct_keyboard(), message_id
+    )
+
+
+async def _render_feat_stickers(
+    context, chat_id, pack_id, message_id=None
+) -> None:
+    pack = db.get_featured_pack(int(pack_id))
+    if not pack:
+        await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+        return
+    categories = db.list_featured_sticker_categories(int(pack_id))
+    await _render(
+        context, chat_id,
+        _feat_stickers_text(pack, categories),
+        _feat_stickers_keyboard(int(pack_id), categories),
+        message_id,
+    )
+
+
+async def _render_feat_stcat(
+    context, chat_id, category_id, message_id=None
+) -> None:
+    category = db.get_featured_sticker_category(int(category_id))
+    if not category:
+        await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+        return
+    pack = db.get_featured_pack(int(category["pack_id"])) or {}
+    stickers = db.get_featured_stickers(int(category_id))
+    await _render(
+        context, chat_id,
+        _feat_stcat_text(pack, category, stickers),
+        _feat_stcat_keyboard(
+            int(category["pack_id"]), int(category_id), stickers
+        ),
+        message_id,
+    )
+
+
+async def _render_feat_msgs(
+    context, chat_id, pack_id, message_id=None
+) -> None:
+    pack = db.get_featured_pack(int(pack_id))
+    if not pack:
+        await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+        return
+    messages = db.get_featured_messages(int(pack_id))
+    await _render(
+        context, chat_id,
+        _feat_msgs_text(pack, messages),
+        _feat_msgs_keyboard(int(pack_id), messages),
+        message_id,
+    )
+
+
 async def _start_feat_pending(
     context, chat_id, message_id, pending: Dict[str, Any], prompt_text: str
 ) -> None:
@@ -1566,7 +1857,13 @@ def _clear_feat_pending(context) -> None:
 async def _render_feat_back(context, chat_id, message_id, pending) -> None:
     """بازگشت از پرامپت لغوشده: پارت ← پک ← فهرست."""
     pending = pending or {}
-    if pending.get("part_id"):
+    if pending.get("back") == "stickers" and pending.get("pack_id"):
+        await _render_feat_stickers(context, chat_id, pending["pack_id"], message_id)
+    elif pending.get("back") == "stcat" and pending.get("cat_id"):
+        await _render_feat_stcat(context, chat_id, pending["cat_id"], message_id)
+    elif pending.get("back") == "msgs" and pending.get("pack_id"):
+        await _render_feat_msgs(context, chat_id, pending["pack_id"], message_id)
+    elif pending.get("part_id"):
         await _render_feat_part(context, chat_id, pending["part_id"], message_id)
     elif pending.get("pack_id"):
         await _render_feat_detail(context, chat_id, pending["pack_id"], message_id)
@@ -1613,12 +1910,52 @@ _FEAT_CANCEL_WORDS = ("لغو", "انصراف", "بیخیال")
 async def _handle_feat_pending_text(update, context, pending) -> bool:
     """گام‌های متنی ساخت/ویرایش پک ویژه در هاب یونا. True یعنی مصرف شد."""
     message = update.effective_message
-    if not message or not (message.text or ""):
-        return True
-    text = message.text.strip()
     chat_id = pending.get("chat_id")
     message_id = pending.get("message_id")
     step = str(pending.get("step") or "")
+
+    # ۲.۰.۱: افزودن استیکر به دستهٔ پک — پیامِ خودِ استیکر (فوروارد) متن ندارد
+    if step == "feat_sticker_add" and message is not None:
+        sticker = getattr(message, "sticker", None)
+        file_id = str(getattr(sticker, "file_id", "") or "").strip()
+        if not file_id and (message.text or ""):
+            _t = message.text.strip()
+            if (
+                _t not in _FEAT_CANCEL_WORDS
+                and len(_t) <= 300
+                and not any(ch.isspace() for ch in _t)
+            ):
+                file_id = _t
+        if file_id:
+            pack_id = pending.get("pack_id")
+            cat_id = pending.get("cat_id")
+            ok = bool(
+                pack_id
+                and cat_id
+                and db.add_featured_sticker(
+                    int(pack_id), int(cat_id), file_id
+                )
+            )
+            _clear_feat_pending(context)
+            if cat_id:
+                await _render_feat_stcat(
+                    context, chat_id, int(cat_id), message_id
+                )
+            elif pack_id:
+                await _render_feat_stickers(
+                    context, chat_id, int(pack_id), message_id
+                )
+            else:
+                await _render_feat_list(
+                    context, chat_id, _feat_page(context), message_id
+                )
+            return True
+        # استیکر/آیدی معتبر نیست: اگر متن لغو بود مسیر متن پایین لغوش می‌کند،
+        # وگرنه همین‌جا راهنمایی می‌شود (پرامپت دست‌نخورده می‌ماند).
+
+    if not message or not (message.text or ""):
+        return True
+    text = message.text.strip()
 
     if text in _FEAT_CANCEL_WORDS:
         _clear_feat_pending(context)
@@ -1633,6 +1970,12 @@ async def _handle_feat_pending_text(update, context, pending) -> bool:
         except (AttributeError, TypeError):
             pass
         return fresh
+
+    if step == "feat_sticker_add":
+        await message.reply_text(
+            "❌ یک استیکر را فوروارد کن یا file_id آن را بنویس."
+        )
+        return True
 
     if step == "name":
         if not text or len(text) > 80:
@@ -1760,6 +2103,44 @@ async def _handle_feat_pending_text(update, context, pending) -> bool:
             await _render_feat_list(context, chat_id, _feat_page(context), message_id)
         return True
 
+    if step == "feat_stcat_name":
+        if not text or len(text) > 40:
+            await message.reply_text(
+                "❌ اسم دسته باید بین ۱ تا ۴۰ نویسه باشد — دوباره بفرست."
+            )
+            return True
+        pack_id = pending.get("pack_id")
+        if pack_id:
+            db.add_featured_sticker_category(int(pack_id), text)
+        _clear_feat_pending(context)
+        if pack_id:
+            await _render_feat_stickers(
+                context, chat_id, int(pack_id), message_id
+            )
+        else:
+            await _render_feat_list(
+                context, chat_id, _feat_page(context), message_id
+            )
+        return True
+
+    if step == "feat_msg_text":
+        if not text or len(text) > 600:
+            await message.reply_text(
+                "❌ متن پیام باید بین ۱ تا ۶۰۰ نویسه باشد — دوباره بفرست."
+            )
+            return True
+        pack_id = pending.get("pack_id")
+        if pack_id:
+            db.add_featured_message(int(pack_id), text)
+        _clear_feat_pending(context)
+        if pack_id:
+            await _render_feat_msgs(context, chat_id, int(pack_id), message_id)
+        else:
+            await _render_feat_list(
+                context, chat_id, _feat_page(context), message_id
+            )
+        return True
+
     # گام ناشناخته (مثلاً «cat» که منتظر دکمه است): بی‌اثر بمان و رد کن
     return True
 
@@ -1774,7 +2155,7 @@ def _season_day_value(idx: int) -> str:
 
 def _season_day_label(idx: int) -> str:
     idx = min(max(0, int(idx)), 7)
-    return AIRING_DAYS[idx] if idx < 7 else "🕐 زمان پخش مشخص نیست"
+    return AIRING_DAYS[idx] if idx < 7 else "🕐 انیمه‌های با زمان پخش نامشخص"
 
 
 async def _render_season_notes(context, chat_id, message_id=None) -> None:
@@ -1785,7 +2166,7 @@ async def _render_season_notes(context, chat_id, message_id=None) -> None:
         "روزهایی که 📝 دارند متن ثبت‌شده دارند."
     )
     rows = []
-    labels = list(AIRING_DAYS) + ["🕐 مشخص نیست"]
+    labels = list(AIRING_DAYS) + ["🕐 انیمه‌های با زمان پخش نامشخص"]
     # راست‌به‌چپ مثل پنل کاربر: شنبه سمت راست (اولِ ردیف در تلگرام چپ است)
     for a, b in ((0, 1), (2, 3), (4, 5)):
         row = []
@@ -1803,7 +2184,7 @@ async def _render_season_notes(context, chat_id, message_id=None) -> None:
     rows.append(
         [
             ib(
-                f"🕐 زمان پخش مشخص نیست{' 📝' if has7 else ''}",
+                f"🕐 انیمه‌های با زمان پخش نامشخص{' 📝' if has7 else ''}",
                 callback_data="yadmin:season_note:7",
                 style="primary",
             )
@@ -2740,6 +3121,180 @@ async def handle_yuna_admin_callback(
         db.set_featured_pick_settings("pinned", pinned_id=pack_id)
         await _answer(query, f"📌 پک مشخص شد: {_short(pack['title'], 30)}")
         await _render_feat_mode(context, chat_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    # --- ۲.۰.۱: درصد ارسال، استیکرها و پیام‌های پیشنهاد هر پک ---
+    if data == "yadmin:feat_pct":
+        await _answer(query)
+        await _render_feat_pct(context, chat_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_pctset:"):
+        try:
+            value = int(data.rsplit(":", 1)[1])
+        except (ValueError, IndexError):
+            await _answer(query, "گزینه نامعتبر است.")
+            return YUNA_ADMIN_PANEL
+        applied = db.set_featured_suggestion_percent(value)
+        await _answer(query, f"📊 درصد ارسال پیشنهاد ویژه: {applied}٪")
+        await _render_feat_pct(context, chat_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_stickers:"):
+        pack_id = _id_from(data, "yadmin:feat_stickers:")
+        await _answer(query)
+        if pack_id is None or not db.get_featured_pack(pack_id):
+            await _answer(query, "❌ پک پیدا نشد.", alert=True)
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+            return YUNA_ADMIN_PANEL
+        await _render_feat_stickers(context, chat_id, pack_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_stcat_new:"):
+        pack_id = _id_from(data, "yadmin:feat_stcat_new:")
+        if pack_id is None or not db.get_featured_pack(pack_id):
+            await _answer(query, "❌ پک پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        await _start_feat_pending(
+            context, chat_id, message_id,
+            {
+                "step": "feat_stcat_name",
+                "mode": "edit",
+                "pack_id": pack_id,
+                "back": "stickers",
+            },
+            "🏷️ اسم دستهٔ تازهٔ استیکر را بفرست:\\n\\n"
+            "مثلاً «😴 خواب‌آلود» یا «🎉 خوشحالی».\\n"
+            "برای انصراف «لغو» را بفرست.",
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_stcat_delyes:"):
+        cat_id = _id_from(data, "yadmin:feat_stcat_delyes:")
+        pack_id = (
+            db.delete_featured_sticker_category(cat_id) if cat_id else 0
+        )
+        await _answer(query, "🗑️ دسته و استیکرهایش حذف شد.")
+        if pack_id:
+            await _render_feat_stickers(context, chat_id, pack_id, message_id)
+        else:
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_stcat_del:"):
+        cat_id = _id_from(data, "yadmin:feat_stcat_del:")
+        category = db.get_featured_sticker_category(cat_id) if cat_id else None
+        if not category:
+            await _answer(query, "❌ دسته پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        await _render(
+            context, chat_id,
+            "🗑️ این دستهٔ استیکر حذف شود؟\\n\\n"
+            f"🏷 {_feat_escape(category['name'])}"
+            f" ({int(category.get('stickers_count') or 0)} استیکر)\\n"
+            "همهٔ استیکرهایش هم حذف می‌شوند.",
+            InlineKeyboardMarkup(
+                [
+                    [
+                        ib("✅ بله، حذف کن",
+                           callback_data=f"yadmin:feat_stcat_delyes:{cat_id}",
+                           style="danger"),
+                        ib("◀️ بازگشت",
+                           callback_data=f"yadmin:feat_stcat:{cat_id}"),
+                    ]
+                ]
+            ),
+            message_id,
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_stcat:"):
+        cat_id = _id_from(data, "yadmin:feat_stcat:")
+        await _answer(query)
+        if cat_id is None or not db.get_featured_sticker_category(cat_id):
+            await _answer(query, "❌ دسته پیدا نشد.", alert=True)
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+            return YUNA_ADMIN_PANEL
+        await _render_feat_stcat(context, chat_id, cat_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_stadd:"):
+        cat_id = _id_from(data, "yadmin:feat_stadd:")
+        category = db.get_featured_sticker_category(cat_id) if cat_id else None
+        if not category:
+            await _answer(query, "❌ دسته پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        await _start_feat_pending(
+            context, chat_id, message_id,
+            {
+                "step": "feat_sticker_add",
+                "mode": "edit",
+                "pack_id": int(category["pack_id"]),
+                "cat_id": cat_id,
+                "back": "stcat",
+            },
+            f"🎨 یک استیکر برای دستهٔ «{_feat_escape(category['name'])}» "
+            "را فوروارد کن یا file_id آن را بنویس.\\n"
+            "برای انصراف «لغو» را بفرست.",
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_stdel:"):
+        sticker_id = _id_from(data, "yadmin:feat_stdel:")
+        sticker = db.get_featured_sticker(sticker_id) if sticker_id else None
+        if not sticker or not db.delete_featured_sticker(sticker_id):
+            await _answer(query, "❌ استیکر پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        await _answer(query, "🗑️ استیکر حذف شد.")
+        await _render_feat_stcat(
+            context, chat_id, int(sticker["category_id"]), message_id
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_msgs:"):
+        pack_id = _id_from(data, "yadmin:feat_msgs:")
+        await _answer(query)
+        if pack_id is None or not db.get_featured_pack(pack_id):
+            await _answer(query, "❌ پک پیدا نشد.", alert=True)
+            await _render_feat_list(context, chat_id, _feat_page(context), message_id)
+            return YUNA_ADMIN_PANEL
+        await _render_feat_msgs(context, chat_id, pack_id, message_id)
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_msg_new:"):
+        pack_id = _id_from(data, "yadmin:feat_msg_new:")
+        if pack_id is None or not db.get_featured_pack(pack_id):
+            await _answer(query, "❌ پک پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        await _answer(query)
+        await _start_feat_pending(
+            context, chat_id, message_id,
+            {
+                "step": "feat_msg_text",
+                "mode": "edit",
+                "pack_id": pack_id,
+                "back": "msgs",
+            },
+            "💬 متن پیام پیشنهاد تازه را بفرست:\\n\\n"
+            "این متن بالای پیشنهاد همین پک به کاربر می‌رود؛ "
+            "اگر چند پیام باشد تصادفی یکی انتخاب می‌شود.\\n"
+            "برای انصراف «لغو» را بفرست.",
+        )
+        return YUNA_ADMIN_PANEL
+
+    if data.startswith("yadmin:feat_msgdel:"):
+        msg_id = _id_from(data, "yadmin:feat_msgdel:")
+        msg = db.get_featured_message(msg_id) if msg_id else None
+        if not msg or not db.delete_featured_message(msg_id):
+            await _answer(query, "❌ پیام پیدا نشد.", alert=True)
+            return YUNA_ADMIN_PANEL
+        await _answer(query, "🗑️ پیام حذف شد.")
+        await _render_feat_msgs(
+            context, chat_id, int(msg["pack_id"]), message_id
+        )
         return YUNA_ADMIN_PANEL
 
     if data == "yadmin:feat_cancel":

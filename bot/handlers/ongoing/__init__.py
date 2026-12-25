@@ -54,20 +54,17 @@ from .cancel import cancel_ongoing
 from .upload import confirm_ongoing_upload
 from .inputs import handle_ongoing_edit_input
 from .manage import handle_ongoing_manage_callback
-from .upload import handle_ongoing_upload_mode_callback
 from .upload import handle_ongoing_upload_select_callback
-from .upload import ongoing_multi_ask_more_callback
-from .upload import ongoing_multi_quality_callback
-from .upload import ongoing_single_quality_callback
-from .upload import ogup_bluray_mode
-from .upload import ogup_bluray_single
-from .upload import ogup_bluray_multi
+from .upload import ongoing_airing_status
+from .upload import ongoing_cancel_no
+from .upload import ongoing_cancel_prompt
+from .upload import ongoing_cancel_yes
+from .upload import ongoing_multiselect_callback
 from .inputs import receive_ongoing_create_name
 from .inputs import receive_ongoing_create_part
 from .inputs import receive_ongoing_create_season
 from .inputs import receive_ongoing_search
 from .upload import receive_ongoing_multi_range
-from .upload import receive_ongoing_single_range
 from .upload import receive_ongoing_upload_episode
 from .upload import select_ongoing_database
 from .menu import start_ongoing
@@ -77,20 +74,17 @@ __all__ = [
     "confirm_ongoing_upload",
     "handle_ongoing_edit_input",
     "handle_ongoing_manage_callback",
-    "handle_ongoing_upload_mode_callback",
     "handle_ongoing_upload_select_callback",
-    "ongoing_multi_ask_more_callback",
-    "ongoing_multi_quality_callback",
-    "ongoing_single_quality_callback",
-    "ogup_bluray_mode",
-    "ogup_bluray_single",
-    "ogup_bluray_multi",
+    "ongoing_airing_status",
+    "ongoing_cancel_no",
+    "ongoing_cancel_prompt",
+    "ongoing_cancel_yes",
+    "ongoing_multiselect_callback",
     "receive_ongoing_create_name",
     "receive_ongoing_create_part",
     "receive_ongoing_create_season",
     "receive_ongoing_search",
     "receive_ongoing_multi_range",
-    "receive_ongoing_single_range",
     "receive_ongoing_upload_episode",
     "select_ongoing_database",
     "start_ongoing",

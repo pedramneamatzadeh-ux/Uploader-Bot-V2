@@ -106,19 +106,6 @@ def _back_keyboard(target: str) -> InlineKeyboardMarkup:
     )
 
 
-async def _show_channel_edit_prompt(context, query, session_id: str) -> int:
-    """پرامپت «ویرایش محدودهٔ پیام» یک لینک (مثل شاخهٔ edit:channel)."""
-    context.user_data["edit_session"] = session_id
-    context.user_data["edit_field"] = "channel"
-    context.user_data["waiting_for_input"] = True
-    await query.edit_message_text(
-        "🔢 محدوده پیام جدید را وارد کنید. " + MSG_IDS_HINT
-        + "\n\nبرای لغو، دکمهٔ «◀️ بازگشت» را بزن.",
-        reply_markup=_back_keyboard(f"link:{session_id}"),
-    )
-    return MANAGE_EDIT
-
-
 def _alias_reset_keyboard(
     reset_callback: str,
     back_callback: str,
@@ -651,17 +638,59 @@ async def _dispatch_management(
             "📦 تغییر پارت\n\n"
             f"🎬 {display} | {label}\n\n"
             f"پارت فعلی: {part or 'ندارد'}\n"
-            "پارت جدید را وارد کن (برای نداشتن پارت بنویس: ندارد)\n\n"
+            "پارت جدید را وارد کن یا دکمهٔ «ندارد» را بزن.\n\n"
             "• روی همهٔ لینک‌های همین فصل/پارت اعمال می‌شود.\n"
             "• لینک فصل ثابت می‌ماند.\n\n"
             "برای لغو، دکمهٔ «◀️ بازگشت» را بزن.",
             reply_markup=InlineKeyboardMarkup(
-                [[ib("◀️ بازگشت", callback_data="mg_more")]]
+                [
+                    [
+                        ib(
+                            "ندارد",
+                            callback_data="mg_more_part_none",
+                            style="primary",
+                        )
+                    ],
+                    [ib("◀️ بازگشت", callback_data="mg_more")],
+                ]
             ),
         )
         context.user_data["group_part_waiting"] = True
         await query.answer()
         return MANAGE_EDIT
+
+    if data == "mg_more_part_none":
+        # ۲.۰: «ندارد» آبی — پارت کل گروه پاک می‌شود (لینک فصل ثابت)
+        name, old_season, old_part, group_type, is_cinema = more_group(manage)
+        if not name or is_cinema:
+            await query.answer(
+                "❌ تغییر پارت فقط برای فصل‌هاست.", show_alert=True
+            )
+            return more_state(manage)
+        if not (old_part or ""):
+            await query.answer(
+                "این فصل همین حالا هم پارت ندارد.", show_alert=True
+            )
+            return more_state(manage)
+        res = db.rename_group_season_part(
+            name, old_season, old_part, new_part=""
+        )
+        if not res["ok"]:
+            await query.answer("❌ تغییر پارت انجام نشد.", show_alert=True)
+            return more_state(manage)
+        manage["part"] = res["part_num"]
+        entries = db.get_episode_entries(
+            name, old_season, res["part_num"], anime_type=group_type
+        )
+        entries.sort(key=_episode_sort_key)
+        manage["l3"] = entries
+        manage["ep_page"] = 0
+        context.user_data["manage"] = manage
+        await query.answer(
+            f"✅ پارت حذف شد — {res['uploads']} لینک جابه‌جا شد."
+        )
+        await show_more_settings(chat_id, context)
+        return more_state(manage)
 
     if data == "mg_more_group_toggle":
         name, season, part, _group_type, is_cinema = more_group(manage)
@@ -743,55 +772,6 @@ async def _dispatch_management(
         context.user_data["group_episode_waiting"] = True
         await query.answer()
         return MANAGE_EDIT
-
-    if data.startswith("mg_more_ep_editq:"):
-        try:
-            idx = int(data.split(":", 1)[1])
-        except (ValueError, IndexError):
-            idx = -1
-        rows = list(manage.get("l4") or [])
-        if idx < 0 or idx >= len(rows):
-            await query.answer("❌ گزینه نامعتبر.", show_alert=True)
-            return more_state(manage)
-        return await _show_channel_edit_prompt(
-            context, query, rows[idx]["session_id"]
-        )
-
-    if data == "mg_more_ep_edit_range":
-        rows = list(manage.get("l4") or [])
-        if not rows:
-            await query.answer(
-                "❌ ابتدا یک قسمت را انتخاب کن.", show_alert=True
-            )
-            return more_state(manage)
-        if len(rows) == 1:
-            return await _show_channel_edit_prompt(
-                context, query, rows[0]["session_id"]
-            )
-        # محدودهٔ پیام هر کیفیت جداست ⇒ اول کیفیت انتخاب می‌شود
-        keyboard = []
-        for idx, row in enumerate(rows):
-            label = format_quality(row.get("quality") or "نامشخص")
-            if row.get("channel_msg_range"):
-                label += f" | {row['channel_msg_range']}"
-            keyboard.append(
-                [
-                    ib(
-                        label,
-                        callback_data=f"mg_more_ep_editq:{idx}",
-                        style="primary",
-                    )
-                ]
-            )
-        keyboard.append([ib("◀️ بازگشت", callback_data="mg_more")])
-        await query.edit_message_text(
-            "🔢 ویرایش محدوده\n\n"
-            "کدام کیفیت را ویرایش کنی؟\n"
-            "(محدودهٔ پیام هر کیفیت جدا است)",
-            reply_markup=InlineKeyboardMarkup(keyboard),
-        )
-        await query.answer()
-        return MANAGE_QUALITIES
 
     if data == "mg_more_merge":
         name, season, part, _group_type, is_cinema = more_group(manage)
