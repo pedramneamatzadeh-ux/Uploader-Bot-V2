@@ -9,6 +9,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from ..config import config
+from ..yuna_texts import pick_text
 from ..utils import (
     build_channel_join_url,
     channel_display_name,
@@ -100,7 +101,10 @@ async def send_join_prompt(
     session_id: str,
     missing: List[Union[int, str]],
 ) -> None:
-    text_lines = [
+    yuna_line = pick_text("join_required", context)
+    text_lines = (
+        [yuna_line] if yuna_line else []
+    ) + [
         "⚠️ برای دسترسی به فایل‌ها، ابتدا باید در کانال(های) زیر عضو شوید:"
     ]
     keyboard = []

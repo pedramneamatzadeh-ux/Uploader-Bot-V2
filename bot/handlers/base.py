@@ -19,6 +19,7 @@ from ..services.delivery import (
 from ..services.group_panel import deliver_group_panel
 from ..services.panels import close_panels_for
 from ..services.yuna_panel import open_fresh_panel as open_yuna_panel
+from ..yuna_texts import pick_text
 from ..utils import (
     build_download_link,
     fmt_tehran,
@@ -71,7 +72,9 @@ async def start(
         if await deliver_summary_for_session(update, context, session_id):
             return
 
-        await message.reply_text(Msg.INVALID_LINK)
+        await message.reply_text(
+            pick_text("error_soft", context) or Msg.INVALID_LINK
+        )
         return
 
     if user.id in config.ADMIN_IDS or user.id == config.OWNER_ID:
@@ -80,7 +83,9 @@ async def start(
             reply_markup=main_menu_for(user.id),
         )
     else:
-        await message.reply_text(Msg.USER_WELCOME)
+        await message.reply_text(
+            pick_text("user_welcome", context) or Msg.USER_WELCOME
+        )
 
 
 async def recheck_callback(
@@ -115,7 +120,7 @@ async def recheck_callback(
 
     await context.bot.send_message(
         query.message.chat_id if query.message else update.effective_user.id,
-        Msg.INVALID_LINK,
+        pick_text("error_soft", context) or Msg.INVALID_LINK,
     )
 
 
