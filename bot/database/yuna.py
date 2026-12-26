@@ -1240,6 +1240,67 @@ class YunaMixin:
                 "SELECT COUNT(*) FROM anime_requests WHERE user_id = ?",
                 (uid,),
             ).fetchone()[0]
+            # ۲.۰.۳: رکورد دانلود در یک روز + تعداد انیمه‌های یکتا
+            record = connection.execute(
+                """
+                SELECT date(downloaded_at) AS day, COUNT(*) AS cnt
+                FROM downloads WHERE user_id = ?
+                GROUP BY date(downloaded_at)
+                ORDER BY cnt DESC, day ASC
+                LIMIT 1
+                """,
+                (uid,),
+            ).fetchone()
+            unique_animes = connection.execute(
+                """
+                SELECT COUNT(DISTINCT u.anime_name)
+                FROM downloads d
+                JOIN uploads u ON u.session_id = d.session_id
+                WHERE d.user_id = ?
+                """,
+                (uid,),
+            ).fetchone()[0]
+            # ۲.۰.۳: اولین حضور (سالگرد) + فصل‌های درحال پخش دنبال‌شده
+            # (فقط وقتی اعلان قسمت جدید برایشان روشن است)
+            user_row = connection.execute(
+                "SELECT first_seen, COALESCE(guess_score, 0) AS score "
+                "FROM users WHERE user_id = ?",
+                (uid,),
+            ).fetchone()
+            watching = connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM ongoing_subscriptions s
+                JOIN ongoing_animes o ON o.id = s.ongoing_id
+                JOIN users u ON u.user_id = s.user_id
+                WHERE s.user_id = ?
+                  AND COALESCE(u.ongoing_notifications, 1) = 1
+                  AND COALESCE(o.status, 'active') = 'active'
+                """,
+                (uid,),
+            ).fetchone()[0]
+            # ۲.۰.۳: رتبه بین کاربرها (بر اساس کل دانلود) و رتبهٔ بازی
+            download_rank = connection.execute(
+                """
+                SELECT 1 + COUNT(*) FROM (
+                    SELECT user_id FROM downloads
+                    GROUP BY user_id
+                    HAVING COUNT(*) > ?
+                )
+                """,
+                (int(total or 0),),
+            ).fetchone()[0]
+            downloaders_total = connection.execute(
+                "SELECT COUNT(DISTINCT user_id) FROM downloads"
+            ).fetchone()[0]
+            my_score = int(user_row["score"] or 0) if user_row else 0
+            game_rank = connection.execute(
+                "SELECT 1 + COUNT(*) FROM users WHERE COALESCE(guess_score, 0) > ?",
+                (my_score,),
+            ).fetchone()[0]
+            players_total = connection.execute(
+                "SELECT COUNT(*) FROM users WHERE COALESCE(guess_score, 0) > 0"
+            ).fetchone()[0]
         return {
             "total_downloads": int(total or 0),
             "month_downloads": int(month or 0),
@@ -1255,6 +1316,23 @@ class YunaMixin:
             ),
             "favorites_count": int(favorites or 0),
             "requests_count": int(requests or 0),
+            # ۲.۰.۳ (درخواست مالک برای صفحهٔ «آمار من»)
+            "record_day": (
+                {"date": record["day"], "count": int(record["cnt"] or 0)}
+                if record
+                else None
+            ),
+            "unique_animes": int(unique_animes or 0),
+            "joined_at": (user_row["first_seen"] if user_row else None),
+            "watching_count": int(watching or 0),
+            "download_rank": {
+                "rank": int(download_rank or 1),
+                "total": int(downloaders_total or 0),
+            },
+            "game_rank": {
+                "rank": int(game_rank or 1),
+                "total": int(players_total or 0),
+            },
         }
 
     # ------------------------------------------------------------------
@@ -1290,6 +1368,29 @@ class YunaMixin:
                 """
             ).fetchone()
         return int(row[0] or 0) if row else 0
+
+    def get_anniversary_users(self) -> List[Dict[str, Any]]:
+        """۲.۰.۳: کاربرانی که امروز سالگرد اولین حضورشان در ربات است
+        (ماه‌روزِ `first_seen` = امروز، نه سالِ ورود) و امسال هنوز
+        پیام سالگرد نگرفته‌اند. خروجی: user_id + first_seen."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT user_id, first_seen
+                FROM users
+                WHERE first_seen IS NOT NULL
+                  AND date(first_seen) < date('now')
+                  AND strftime('%m-%d', first_seen) = strftime('%m-%d', 'now')
+                  AND NOT EXISTS (
+                        SELECT 1 FROM yuna_proactive_log p
+                        WHERE p.user_id = users.user_id
+                          AND p.kind = 'anniversary'
+                          AND date(p.sent_at) >= date('now', 'start of year')
+                  )
+                ORDER BY user_id ASC
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def get_proactive_candidates(
         self,

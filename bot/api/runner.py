@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import signal
 import threading
 import time
 import urllib.error
@@ -132,6 +134,7 @@ def ensure_running(
             _STATE["server"] = None
             _STATE["thread"] = None
 
+        recovered_pids: list = []
         try:
             server = api_server.build_server(host, port, db_path)
         except ModuleNotFoundError:
@@ -142,14 +145,56 @@ def ensure_running(
                 "error": _STATE["last_error"],
             }
         except OSError as exc:
-            # پورت اشغال ولی /healthz بی‌پاسخ — پروسهٔ دیگری گرفته است
-            _STATE["last_error"] = _net_error_text(exc)
-            return {
-                "running": False, "healthy": False, "started": False,
-                "restarted": False, "host": host, "port": port,
-                "error": _STATE["last_error"],
-                "port_busy": True,
-            }
+            # پورت اشغال ولی /healthz بی‌پاسخ — پروسهٔ دیگری گرفته است.
+            # ۲.۰.۳: اگر گیرنده سرور جداگانهٔ خودمان
+            # (`python3 -m bot.api.cli serve` قدیمی/نیمه‌جان که /healthz
+            # پاسخ درست نمی‌دهد، مثلاً HTTP 404) باشد، خودش بسته می‌شود
+            # و سرور داخلی بالا می‌آید — دیگر از مالک نمی‌خواهیم دستی
+            # پروسه بکشد. تلاش حداکثر هر ۶۰ ثانیه یک‌بار (نگهبان ۳۰ثانیه‌ای).
+            killed: list = []
+            last_try = float(_STATE.get("last_stale_recovery_at") or 0)
+            if time.time() - last_try >= 60:
+                _STATE["last_stale_recovery_at"] = time.time()
+                killed = _stop_stale_api_cli_processes()
+                recovered_pids = killed
+            if not killed:
+                _STATE["last_error"] = _net_error_text(exc)
+                return {
+                    "running": False, "healthy": False, "started": False,
+                    "restarted": False, "host": host, "port": port,
+                    "error": _STATE["last_error"],
+                    "port_busy": True,
+                    "stale_killed": killed,
+                }
+            time.sleep(0.3)
+            healthy_now, _err_now = health_check(probe_host, port)
+            if healthy_now:
+                # سرور دیگری (تازه) روی پورت پاسخ می‌دهد؛ دست نزن
+                return {
+                    "running": True, "healthy": True, "started": False,
+                    "restarted": False, "host": host, "port": port,
+                    "error": "", "stale_killed": killed,
+                }
+            try:
+                server = api_server.build_server(host, port, db_path)
+            except OSError as exc2:
+                _STATE["last_error"] = _net_error_text(exc2)
+                return {
+                    "running": False, "healthy": False, "started": False,
+                    "restarted": False, "host": host, "port": port,
+                    "error": _STATE["last_error"],
+                    "port_busy": True,
+                    "stale_killed": killed,
+                }
+            except Exception as exc2:      # noqa: BLE001
+                _STATE["last_error"] = str(exc2)
+                return {
+                    "running": False, "healthy": False, "started": False,
+                    "restarted": False, "host": host, "port": port,
+                    "error": str(exc2),
+                    "stale_killed": killed,
+                }
+            # ساخت موفق ⇒ ادامهٔ راه‌اندازی ترد پایین (fallthrough)
         except Exception as exc:      # noqa: BLE001
             _STATE["last_error"] = str(exc)
             return {
@@ -179,7 +224,7 @@ def ensure_running(
             return {
                 "running": True, "healthy": True, "started": True,
                 "restarted": bool(was_alive), "host": host, "port": port,
-                "error": "",
+                "error": "", "stale_killed": recovered_pids,
             }
         time.sleep(0.1)
 
@@ -187,8 +232,78 @@ def ensure_running(
     return {
         "running": True, "healthy": False, "started": True,
         "restarted": bool(was_alive), "host": host, "port": port,
-        "error": _STATE["last_error"],
+        "error": _STATE["last_error"], "stale_killed": recovered_pids,
     }
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _stop_stale_api_cli_processes() -> list:
+    """۲.۰.۳: بستن پروسه‌های جداگانهٔ `python3 -m bot.api.cli serve`.
+
+    روی هاست لینوکسی از `/proc` پیدا می‌شوند؛ فقط پروسه‌هایی که خطِ
+    فرمانشان `bot.api.cli` دارد، متعلق به همین کاربرند و خودِ ربات
+    نیستند هدف قرار می‌گیرند (اول SIGTERM، بعد از مهلت کوتاه SIGKILL).
+    خروجی: لیست PIDهای هدف‌گرفته‌شده. روی سیستم‌های دیگر بی‌اثر است.
+    """
+    killed: list = []
+    try:
+        my_pid = os.getpid()
+        my_uid = os.getuid() if hasattr(os, "getuid") else None
+        candidates: list = []
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            if pid == my_pid:
+                continue
+            try:
+                if (
+                    my_uid is not None
+                    and os.stat(f"/proc/{pid}").st_uid != my_uid
+                ):
+                    continue
+                with open(f"/proc/{pid}/cmdline", "rb") as handle:
+                    cmdline = (
+                        handle.read()
+                        .replace(b"\x00", b" ")
+                        .decode("utf-8", "ignore")
+                    )
+            except OSError:
+                continue
+            if "bot.api.cli" in cmdline:
+                candidates.append(pid)
+        for pid in candidates:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                continue
+            killed.append(pid)
+        for _ in range(20):
+            if not any(_pid_alive(pid) for pid in killed):
+                break
+            time.sleep(0.1)
+        for pid in killed:
+            if _pid_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        if killed:
+            logger.warning(
+                "۲.۰.۳: پروسهٔ جداگانهٔ سرور API (bot.api.cli) بسته شد: %s",
+                killed,
+            )
+    except Exception:      # noqa: BLE001 — بازیابی هرگز نگهبان را نمی‌کشد
+        logger.debug("بستن پروسهٔ جداگانهٔ API ممکن نشد", exc_info=True)
+        return []
+    return killed
 
 
 def _serve_forever_safe(server: Any) -> None:

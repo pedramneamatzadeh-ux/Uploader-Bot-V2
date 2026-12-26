@@ -125,17 +125,8 @@ async def show_more_settings(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -
                 "تبدیل کنی.",
             ]
 
-        keyboard.append(
-            [
-                ib(
-                    "👨‍👩‍👧 خانوادگی است ✅ — بردار"
-                    if family_on
-                    else "👨‍👩‍👧 خانوادگی نیست — علامت بزن",
-                    callback_data="mg_more_family",
-                    style="primary",
-                )
-            ]
-        )
+        # ۲.۰.۳: دکمهٔ خانوادگی به سطح ۲ (لیست فصل‌ها) رفت تا کل انیمه
+        # یک‌جا علامت بخورد؛ اینجا فقط وضعیت گروه در متن صفحه می‌ماند.
         keyboard.append(
             [
                 ib(

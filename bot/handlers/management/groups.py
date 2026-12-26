@@ -130,6 +130,27 @@ async def show_group_list(
 
         text = title + "\n".join(lines)
 
+    # ۲.۰.۳: دکمهٔ «خانوادگی» کل انیمه — بالای «📛 فهرست اسم‌ها»، سبز.
+    # زدن آن همهٔ فصل‌ها/پارت‌ها/فیلم‌های انیمه را یک‌جا علامت می‌زند.
+    try:
+        family_names = {
+            group.get("anime_name") for group in groups if group.get("anime_name")
+        } or ({display} if display else set())
+        family_on = any(db.anime_is_family(name) for name in family_names)
+    except Exception:  # noqa: BLE001 — پرچم نباید صفحه را بشکند
+        family_on = False
+    keyboard.append(
+        [
+            ib(
+                "👨‍👩‍👧 خانوادگی است ✅ — بردار"
+                if family_on
+                else "👨‍👩‍👧 خانوادگی نیست — علامت بزن",
+                callback_data="mg_family_anime",
+                style="success",
+            )
+        ]
+    )
+
     # R16: اسم‌های جستجوی اضافی — دامنهٔ کل انیمه
     keyboard.append(
         [

@@ -550,6 +550,31 @@ async def _dispatch_management(
         await show_episode_list(chat_id, context)
         return MANAGE_EPISODES
 
+    # ۲.۰.۳: تاگل «خانوادگی» کل انیمه از سطح ۲ (همهٔ فصل/پارت/فیلم)
+    if data == "mg_family_anime":
+        names = {
+            group.get("anime_name")
+            for group in (manage.get("l2") or [])
+            if group.get("anime_name")
+        }
+        if not names and manage.get("name"):
+            names = {manage["name"]}
+        if not names:
+            await query.answer(
+                "❌ ابتدا یک انیمه را انتخاب کن.", show_alert=True
+            )
+            return MANAGE_GROUPS
+        current = any(db.anime_is_family(name) for name in names)
+        for name in names:
+            db.set_anime_family(name, not current)
+        await query.answer(
+            "👨‍👩‍👧 کل انیمه خانوادگی شد."
+            if not current
+            else "👨‍👩‍👧 علامت خانوادگی از کل انیمه برداشته شد."
+        )
+        await show_group_list(chat_id, context)
+        return MANAGE_GROUPS
+
     if data == "mg_more_family":
         name, season, part, group_type, _is_cinema = more_group(manage)
         if not name:
