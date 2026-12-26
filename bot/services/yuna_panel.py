@@ -1208,21 +1208,83 @@ async def _render_family(update: Update, context, page: int = 0) -> None:
         base = page * SEASON_PAGE_SIZE
         for offset, row in enumerate(rows):
             lines.append(
-                f"{base + offset + 1}. {row.get('anime_name') or ''}"
+                f"{base + offset + 1}. "
+                f"{row.get('display_name') or row.get('anime_name') or ''}"
             )
         lines += ["", f"📄 صفحه {page + 1} از {total_pages} • {total} عنوان"]
     keyboard_rows = []
-    for row in rows:
+    for idx, row in enumerate(rows):
+        # ۲.۰.۴: کلیک روی انیمه صفحهٔ آثارش را نشان می‌دهد (مثل غافلگیری)؛
+        # انیمهٔ تک‌اثر (فقط یک سینمایی/فصل) مستقیم همان را می‌فرستد.
         keyboard_rows.append(
             [
                 ib(
-                    _trim_label(row.get("anime_name") or ""),
-                    callback_data=f"yuna:family_open:{row.get('share_code')}",
+                    _trim_label(
+                        row.get("display_name") or row.get("anime_name") or ""
+                    ),
+                    callback_data=f"yuna:family_anime:{page}:{idx}",
                     style="primary",
                 )
             ]
         )
     keyboard_rows += _nav_rows(page, total_pages, "yuna:family")
+    keyboard_rows += _back_rows()
+    await _show(
+        update, context, "\n".join(lines), InlineKeyboardMarkup(keyboard_rows)
+    )
+
+
+def _family_work_label(work: Dict[str, Any]) -> str:
+    """برچسب کوتاه یک اثر از انیمهٔ خانوادگی (فصل/پارت/سینمایی)."""
+    season = str(work.get("season_num") or "").strip()
+    part = str(work.get("part_num") or "").strip()
+    if (work.get("anime_type") or "") == "سینمایی":
+        return f"🎞️ سینمایی شماره {part}" if part else "🎞️ سینمایی"
+    label = f"🎬 فصل {season}" if season else "🎬 سریالی"
+    if part:
+        label += f" — پارت {part}" if season else f" پارت {part}"
+    return label
+
+
+async def _render_family_detail(
+    update: Update, context, entry: Dict[str, Any], page: int = 0
+) -> None:
+    """۲.۰.۴: صفحهٔ آثار یک انیمهٔ خانوادگی (مثل غافلگیری) — آثار
+    فهرست می‌شوند و دکمهٔ اصلی فصل اول (یا هدف اول) را می‌فرستد."""
+    display = entry.get("display_name") or entry.get("anime_name") or ""
+    works = entry.get("works") or []
+    lines = [
+        f"👨‍👩‍👧 {display}",
+        "",
+        pick_text("family_others_title", context)
+        or "📚 این اثرهای دیگه هم از این انیمه موجوده:",
+        "",
+    ]
+    for offset, work in enumerate(works):
+        lines.append(f"{offset + 1}. {_family_work_label(work)}")
+    target = works[0] if works else {}
+    if (target.get("anime_type") or "") == "سینمایی":
+        send_label = "🎞️ ارسال سینمایی"
+    elif str(target.get("season_num") or "").strip() == "1":
+        send_label = "📺 ارسال فصل اول"
+    else:
+        send_label = f"📺 ارسال {_family_work_label(target)}"
+    keyboard_rows = [
+        [
+            ib(
+                send_label,
+                callback_data=f"yuna:family_open:{entry.get('share_code')}",
+                style="primary",
+            )
+        ],
+        [
+            ib(
+                "👨‍👩‍👧 بازگشت به خانوادگی",
+                callback_data=f"yuna:family:{page}",
+                style="primary",
+            )
+        ],
+    ]
     keyboard_rows += _back_rows()
     await _show(
         update, context, "\n".join(lines), InlineKeyboardMarkup(keyboard_rows)
@@ -2580,6 +2642,36 @@ async def handle_yuna_callback(
             return
         await query.answer()
         await deliver_group_panel(update, context, share_code)
+        return
+
+    # ۲.۰.۴: صفحهٔ آثار انیمهٔ خانوادگی — باید قبل از شاخهٔ yuna:family: بیاید
+    if data.startswith("yuna:family_anime:"):
+        try:
+            fam_page = int(parts[2]) if len(parts) > 2 else 0
+            fam_idx = int(parts[3]) if len(parts) > 3 else 0
+        except ValueError:
+            fam_page, fam_idx = 0, 0
+        await query.answer()
+        fam_rows = db.list_family_animes(
+            limit=SEASON_PAGE_SIZE, offset=fam_page * SEASON_PAGE_SIZE
+        )
+        entry = fam_rows[fam_idx] if 0 <= fam_idx < len(fam_rows) else None
+        if not entry:
+            await query.answer(
+                "❌ این انیمه دیگر در دسترس نیست.", show_alert=True
+            )
+            await _render_family(update, context, fam_page)
+            return
+        works = entry.get("works") or []
+        if len(works) <= 1:
+            # تک‌اثر (مثلاً فقط یک سینمایی): مستقیم همان را بفرست
+            share_code = entry.get("share_code") or (
+                works[0].get("share_code") if works else ""
+            )
+            if share_code:
+                await deliver_group_panel(update, context, share_code)
+            return
+        await _render_family_detail(update, context, entry, fam_page)
         return
 
     if data.startswith("yuna:family:"):
