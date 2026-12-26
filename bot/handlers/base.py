@@ -87,6 +87,21 @@ async def start(
             reply_markup=main_menu_for(user.id),
         )
     else:
+        # ۲.۰.۳: بالای سلام یونا، استیکر خوشامد با همان درصدی که مالک
+        # در تنظیمات «پیام گاه‌به‌گاه یونا» گذاشته (پیام اصلی هرگز به
+        # خطای استیکر گره نمی‌خورد).
+        try:
+            from ..services.yuna_panel import (
+                maybe_send_yuna_sticker,
+                proactive_settings,
+            )
+
+            _pct = proactive_settings()["sticker_percent"] / 100
+            await maybe_send_yuna_sticker(
+                context.bot, user.id, category="hello", probability=_pct
+            )
+        except Exception:  # noqa: BLE001 — استیکر نباید سلام را بشکند
+            logger.debug("استیکر خوشامد استارت ارسال نشد", exc_info=True)
         await message.reply_text(
             pick_text("user_welcome", context) or Msg.USER_WELCOME
         )

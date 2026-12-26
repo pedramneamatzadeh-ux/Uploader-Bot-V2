@@ -187,6 +187,7 @@ from .services.yuna_admin import handle_yuna_admin_callback, show_yuna_admin
 from .services.yuna_panel import (
     handle_featured_callback,
     handle_yuna_callback,
+    run_anniversary_batch,
     run_proactive_batch,
     yuna_pending_text,
     yuna_trigger,
@@ -885,6 +886,13 @@ async def _yuna_proactive_loop(bot) -> None:
             raise
         except Exception:  # noqa: BLE001 — حلقه نباید بمیرد
             logger.warning("نوبت پیام گاه‌به‌گاه یونا خطا داد", exc_info=True)
+        try:
+            # ۲.۰.۳: پیام سالگرد آشنایی کاربران (هر سال یک‌بار)
+            await run_anniversary_batch(bot)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — حلقه نباید بمیرد
+            logger.warning("نوبت پیام سالگرد یونا خطا داد", exc_info=True)
         await asyncio.sleep(24 * 3600)
 
 
@@ -987,7 +995,10 @@ def build_application() -> Application:
     )
     # ۲.۰.۱: پاسخِ استیکریِ پرامپت «افزودن استیکر به پک» هم به همین گیرنده می‌رسد
     application.add_handler(
-        MessageHandler(filters.Sticker, yuna_pending_text)
+        MessageHandler(
+            filters.Sticker.ALL & filters.ChatType.PRIVATE,
+            yuna_pending_text,
+        )
     )
 
     # فاز ب: پنل یونا — کال‌بک‌ها اختصاصی‌اند؛ تریگر متنی «یونا» عمداً

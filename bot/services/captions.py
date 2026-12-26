@@ -138,15 +138,45 @@ def render_caption_text(
     return rendered.strip()[:1024]
 
 
+# نشانهٔ «انتخاب بچ داده نشده» — با None (بچ بدون کپشن سفارشی) فرق دارد.
+CAPTION_PICK_UNSET = object()
+
+
+def pick_caption_for_batch() -> Optional[Dict[str, Any]]:
+    """۲.۰.۳: یک ردیف کپشن برای کلِ یک بچِ ارسال (درخواست مالک).
+
+    در حالت‌های رندوم، یک‌بار برای همهٔ فایل‌های بچ انتخاب می‌شود تا
+    کپشن وسط یک ارسال عوض نشود؛ بچ بعدی انتخاب تازه‌ای می‌گیرد.
+    شمارندهٔ استفاده هم یک‌بار (برای کل بچ) زیاد می‌شود.
+    None یعنی این بچ کپشن سفارشی ندارد (حالت none/channel یا نبود متن).
+    """
+    mode = effective_caption_mode()
+    if mode in (MODE_NONE, MODE_CHANNEL):
+        return None
+    picked = pick_caption()
+    if picked:
+        try:
+            db.bump_file_caption_use(picked["id"])
+        except Exception:  # noqa: BLE001 — شمارنده هرگز ارسال را نشکند
+            logger.debug("شمارندهٔ کپشن به‌روز نشد", exc_info=True)
+    return picked
+
+
 def caption_kwargs_for(
     upload_data: Optional[Dict[str, Any]] = None,
+    picked: Any = CAPTION_PICK_UNSET,
 ) -> Dict[str, Any]:
     """kwargs آماده برای `bot.copy_message` — دیکشنری خالی یعنی کپیِ معمولی.
 
     * حالت channel ⇒ {} (کپشن کانال دست‌نخورده کپی می‌شود)
     * حالت none ⇒ {"caption": ""} (حذف کپشن کانال — رفتار R46)
-    * حالت‌های سفارشی ⇒ {"caption": <متنِ رندرشده>} و +۱ به شمارندهٔ
-      استفادهٔ همان متن. اگر متنی ذخیره نشده باشد ⇒ مثل none.
+    * حالت‌های سفارشی ⇒ {"caption": <متنِ رندرشده>}. اگر متنی ذخیره
+      نشده باشد ⇒ مثل none.
+
+    `picked` (۲.۰.۳): اگر از `pick_caption_for_batch` آمده باشد همان
+    ردیف برای همهٔ فایل‌های بچ استفاده می‌شود (بدون انتخاب رندوم تازه
+    و بدون شمارندهٔ تکراری). اگر داده نشود، رفتار قدیمی (انتخاب به‌ازای
+    هر فایل) حفظ می‌شود.
     """
     mode = effective_caption_mode()
     if mode == MODE_CHANNEL:
@@ -154,13 +184,14 @@ def caption_kwargs_for(
     if mode == MODE_NONE:
         return {"caption": ""}
 
-    picked = pick_caption()
+    if picked is CAPTION_PICK_UNSET:
+        picked = pick_caption()
+        if picked:
+            try:
+                db.bump_file_caption_use(picked["id"])
+            except Exception:  # noqa: BLE001 — شمارنده هرگز ارسال را نشکند
+                logger.debug("شمارندهٔ کپشن به‌روز نشد", exc_info=True)
     if not picked:
         return {"caption": ""}
-
-    try:
-        db.bump_file_caption_use(picked["id"])
-    except Exception:  # noqa: BLE001 — شمارنده هرگز ارسال را نشکند
-        logger.debug("شمارندهٔ کپشن به‌روز نشد", exc_info=True)
 
     return {"caption": render_caption_text(picked["text"], upload_data)}

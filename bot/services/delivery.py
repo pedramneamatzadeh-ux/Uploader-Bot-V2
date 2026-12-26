@@ -117,7 +117,8 @@ def keep_report_button(
 
 
 async def copy_upload_message(bot, chat_id: int, from_chat_id: int,
-                              msg_id: int, upload_data: dict = None):
+                              msg_id: int, upload_data: dict = None,
+                              caption_pick=None):
     """R46/R55: کپی پیامِ فایل با سیاست کپشنِ تنظیم‌شده در «🧾 کپشن فایل‌ها».
 
     R55: حالت از پنل تنظیمات می‌آید (services/captions.py):
@@ -125,12 +126,19 @@ async def copy_upload_message(bot, chat_id: int, from_chat_id: int,
     کپشن سفارشی در لحظهٔ ارسال رندر می‌شود (متغیرها + شمارندهٔ استفاده).
     اگر تلگرام پارامتر کپشن را نپذیرفت، همان کپی معمولی انجام می‌شود تا
     ارسال فایل هرگز نشکند.
+
+    ۲.۰.۳: `caption_pick` انتخابِ یک‌بارهٔ کل بچ است (از
+    `pick_caption_for_batch`) تا در حالت رندوم کپشن وسط ارسال عوض نشود.
+    فراخوان‌های تکی (بدون این پارامتر) مثل قبل انتخاب تازه می‌گیرند.
     """
     from .captions import caption_kwargs_for  # import تنبل — بدون حلقه
 
     kwargs = {"chat_id": chat_id, "from_chat_id": from_chat_id,
               "message_id": msg_id}
-    extra = caption_kwargs_for(upload_data)
+    if caption_pick is None:
+        extra = caption_kwargs_for(upload_data)
+    else:
+        extra = caption_kwargs_for(upload_data, picked=caption_pick)
     if not extra:
         # حالت «کپشن کانال» — کپی معمولی، کپشن دست‌نخورده
         return await bot.copy_message(**kwargs)
@@ -221,6 +229,11 @@ async def deliver_files_for_session(
     failed_ids = []
     sent_message_ids = [prep_msg.message_id]
 
+    # ۲.۰.۳: کپشن رندوم برای کل این ارسال یک‌بار انتخاب می‌شود
+    from .captions import pick_caption_for_batch
+
+    batch_caption = pick_caption_for_batch()
+
     for msg_id in msg_ids:
         # P10: در صورت RetryAfter صبر کن و یک‌بار تلاش مجدد
         for attempt in (1, 2):
@@ -228,6 +241,7 @@ async def deliver_files_for_session(
                 copied = await copy_upload_message(
                     context.bot, chat.id, from_chat_id, msg_id,
                     upload_data=upload_data,  # R55: متغیرهای کپشن
+                    caption_pick=batch_caption,  # ۲.۰.۳: یک کپشن برای کل بچ
                 )
                 sent_count += 1
                 sent_message_ids.append(copied.message_id)

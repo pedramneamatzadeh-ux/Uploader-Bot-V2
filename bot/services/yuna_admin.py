@@ -2167,29 +2167,29 @@ async def _render_season_notes(context, chat_id, message_id=None) -> None:
     )
     rows = []
     labels = list(AIRING_DAYS) + ["🕐 انیمه‌های با زمان پخش نامشخص"]
-    # راست‌به‌چپ مثل پنل کاربر: شنبه سمت راست (اولِ ردیف در تلگرام چپ است)
-    for a, b in ((0, 1), (2, 3), (4, 5)):
+    # ۲.۰.۳: دقیقاً مثل انتخاب‌گر روز پنل کاربر (season_days_keyboard) —
+    # ردیف۱ آبی، ردیف۲ سبز، ردیف۳ آبی، جمعهٔ تکی سبز، نامشخص آبی.
+    # (اولین دکمه در تلگرام سمت چپ است؛ جفت‌ها برعکس‌اند تا شنبه راست بیاید.)
+    # جمعه (idx=6) قبلاً جا افتاده بود و رندر نمی‌شد.
+    day_rows = [
+        [(1, "primary"), (0, "primary")],    # شنبه راست، یکشنبه چپ
+        [(3, "success"), (2, "success")],    # دوشنبه راست، سه‌شنبه چپ
+        [(5, "primary"), (4, "primary")],    # چهارشنبه راست، پنجشنبه چپ
+        [(6, "success")],                     # جمعه (تکی)
+        [(7, "primary")],                     # نامشخص
+    ]
+    for pairs in day_rows:
         row = []
-        for idx in (b, a):
+        for idx, style in pairs:
             has = bool(db.get_season_day_note(_season_day_value(idx)))
             row.append(
                 ib(
                     f"{labels[idx]}{' 📝' if has else ''}",
                     callback_data=f"yadmin:season_note:{idx}",
-                    style="primary",
+                    style=style,
                 )
             )
         rows.append(row)
-    has7 = bool(db.get_season_day_note(""))
-    rows.append(
-        [
-            ib(
-                f"🕐 انیمه‌های با زمان پخش نامشخص{' 📝' if has7 else ''}",
-                callback_data="yadmin:season_note:7",
-                style="primary",
-            )
-        ]
-    )
     rows.append([ib("🔙 بازگشت به بخش یونا", callback_data="yadmin:home")])
     await _render(context, chat_id, text, InlineKeyboardMarkup(rows), message_id)
 

@@ -461,6 +461,8 @@ def _yuna_categories_text(page: int = 0) -> str:
     page = _clamp_yuna_categories_page(page)
     total_pages = _yuna_categories_page_count()
     overrides = get_overrides()
+    # ۲.۰.۳: مجموع کل متن‌ها در همهٔ دسته‌ها (درخواست مالک)
+    total_texts = sum(len(get_pool(key)) for key, _label in TEXT_CATEGORIES)
     lines = [
         "✍️ متن‌های یونا — دسته‌ها",
         "─" * 26,
@@ -470,6 +472,7 @@ def _yuna_categories_text(page: int = 0) -> str:
             if overrides
             else " (فعلاً همه پیش‌فرض کد است)"
         ),
+        f"🧮 مجموع همهٔ متن‌ها: {total_texts} متن در {len(TEXT_CATEGORIES)} دسته",
         f"📄 صفحه {page + 1} از {total_pages} • هر صفحه {_YUNA_TEXT_CATS_PAGE_SIZE} دسته",
         "",
     ]
@@ -1678,6 +1681,12 @@ async def _dispatch_settings(context, query) -> int:
         restarted_note = ""
         if run_info.get("started") or run_info.get("restarted"):
             restarted_note = "\n" + _m("API_TEST_RESTARTED")
+        if run_info.get("stale_killed"):
+            # ۲.۰.۳: ربات پروسهٔ جداگانهٔ قدیمی سرور API را خودش بسته است
+            restarted_note += (
+                "\n🔧 پروسهٔ جداگانهٔ قدیمی سرور API بسته شد و سرور "
+                "داخلی به جایش بالا آمد."
+            )
 
         local_ok = bool(result_local["reachable"] and not result_local["error"])
         public_ok = (

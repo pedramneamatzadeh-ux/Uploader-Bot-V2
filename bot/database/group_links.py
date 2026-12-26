@@ -602,6 +602,109 @@ class GroupLinkMixin:
                 "AND COALESCE(status, 'active') = 'active'"
             ).fetchone()[0]
 
+    def anime_is_family(self, anime_name: str) -> bool:
+        """۲.۰.۳: آیا «کل این انیمه» خانوادگی علامت خورده؟
+
+        یعنی دست‌کم یکی از گروه‌هایش (فصل/پارت/فیلم) پرچم خانوادگی
+        دارد — مبنای وضعیت دکمهٔ سطح ۲ مدیریت.
+        """
+        try:
+            groups = self.get_upload_groups(anime_name)
+        except Exception:  # noqa: BLE001
+            return False
+        return any(
+            self.group_is_family_for(
+                anime_name,
+                group.get("season_num") or "",
+                group.get("part_num") or "",
+                group.get("anime_type") or "",
+            )
+            for group in groups
+        )
+
+    def set_anime_family(self, anime_name: str, family: bool = True) -> int:
+        """۲.۰.۳: همهٔ گروه‌های یک انیمه (همهٔ فصل‌ها/پارت‌ها/فیلم‌ها)
+        را یک‌جا خانوادگی/غیرخانوادگی می‌کند. خروجی: تعداد گروه‌ها."""
+        groups = self.get_upload_groups(anime_name)
+        count = 0
+        for group in groups:
+            if self.set_group_family(
+                anime_name,
+                group.get("season_num") or "",
+                group.get("part_num") or "",
+                group.get("anime_type") or "",
+                family,
+            ):
+                count += 1
+        return count
+
+    @staticmethod
+    def _family_target_key(row: Dict[str, Any]) -> tuple:
+        """کلید انتخاب گروه هدف در پنل کاربر: فصل ۱ اول، بعد بقیهٔ
+        سریالی‌ها (عددی ↑)، سینمایی‌ها آخر (شماره فیلم ↑)."""
+        cinema = 1 if (row.get("anime_type") or "") == "سینمایی" else 0
+        season = str(row.get("season_num") or "")
+        part = str(row.get("part_num") or "")
+        season_key = (0, int(season)) if season.isdigit() else (1, 0)
+        part_key = (0, int(part)) if part.isdigit() else (1, 0)
+        return (cinema, season_key, part_key, season, part)
+
+    def list_family_animes(
+        self, limit: int = 50, offset: int = 0
+    ) -> List[Dict[str, Any]]:
+        """۲.۰.۳: انیمه‌های خانوادگی — هر انیمه یک ردیف، با `share_code`
+        گروه هدف (فصل ۱؛ اگر فقط فیلم بود همان فیلم). مبنای صفحهٔ
+        «👨‍👩‍👧 خانوادگی» پنل کاربر."""
+        with self.connect() as connection:
+            names = [
+                row[0]
+                for row in connection.execute(
+                    """
+                    SELECT anime_name FROM group_links
+                    WHERE COALESCE(is_family, 0) = 1
+                      AND COALESCE(status, 'active') = 'active'
+                    GROUP BY anime_name
+                    ORDER BY anime_name COLLATE NOCASE ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (int(limit), int(offset)),
+                ).fetchall()
+            ]
+            result = []
+            for name in names:
+                rows = connection.execute(
+                    """
+                    SELECT anime_name,
+                           COALESCE(anime_type, '') AS anime_type,
+                           COALESCE(season_num, '') AS season_num,
+                           COALESCE(part_num, '') AS part_num,
+                           share_code
+                    FROM group_links
+                    WHERE anime_name = ?
+                      AND COALESCE(is_family, 0) = 1
+                      AND COALESCE(status, 'active') = 'active'
+                    """,
+                    (name,),
+                ).fetchall()
+                groups = [dict(row) for row in rows]
+                if not groups:
+                    continue
+                target = min(groups, key=self._family_target_key)
+                target["is_cinema"] = (
+                    1 if (target.get("anime_type") or "") == "سینمایی" else 0
+                )
+                result.append(target)
+        return result
+
+    def count_family_animes(self) -> int:
+        """تعداد انیمه‌های یکتای خانوادگی (مبنای صفحه‌بندی پنل کاربر)."""
+        with self.connect() as connection:
+            return connection.execute(
+                "SELECT COUNT(DISTINCT anime_name) FROM group_links "
+                "WHERE COALESCE(is_family, 0) = 1 "
+                "AND COALESCE(status, 'active') = 'active'"
+            ).fetchone()[0]
+
     def count_group_links(self) -> int:
         with self.connect() as connection:
             return connection.execute(

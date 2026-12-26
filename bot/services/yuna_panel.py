@@ -21,7 +21,7 @@ from telegram.error import Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
 from ..config import config
-from ..constants import AIRING_DAYS, Msg, format_quality  # R52: نمایش بریسی کیفیت
+from ..constants import AIRING_DAYS, BOT_VERSION, Msg, format_quality  # R52: نمایش بریسی کیفیت
 from ..database import db
 from ..keyboards import ib
 from ..utils import fmt_tehran, format_anime_title, parse_id_list, track_user
@@ -351,18 +351,9 @@ def surprise_keyboard(sent: bool = False) -> InlineKeyboardMarkup:
 def home_text(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> str:
     line = pick_text("panel_welcome", context) or "🌿 سلام!"
     choose = pick_text("home_choose", context) or "یه گزینه انتخاب کن:"
-    text = f"{line}\n\n{choose}"
-    try:
-        totals = db.get_user_download_totals(user_id)
-    except Exception:  # noqa: BLE001 — آمار نباید خانه‌ی پنل را بشکند
-        logger.warning("آمار شخص در پنل یونا خوانده نشد", exc_info=True)
-        totals = {}
-    last = (totals or {}).get("last")
-    if last:
-        quality = last.get("quality") or ""
-        suffix = f" • {format_quality(quality)}" if quality else ""
-        last_label = pick_text("home_last", context) or "📺 آخرین بار:"
-        text += f"\n\n{last_label}\n{_title(last)}{suffix}"
+    # ۲.۰.۳: خط «آخرین دانلود» حذف شد (از دکمهٔ تاریخچه معلوم است) و
+    # جایش نسخهٔ ربات می‌آید تا کاربر همیشه بداند روی چه نسخه‌ای است.
+    text = f"{line}\n\n{choose}\n\n📦 نسخهٔ ربات: {BOT_VERSION}"
     return _fit(text)
 
 
@@ -373,19 +364,21 @@ def history_text(
     totals: Dict[str, Any],
     context: Optional[ContextTypes.DEFAULT_TYPE] = None,
 ) -> str:
+    # ۲.۰.۳: بین عنوان و خط شمارش، و بین هر دو آیتم، خط خالی (درخواست مالک)
     lines = [
         pick_text("history_title", context) or "🕘 تاریخچه دانلود تو",
-        f"📥 {totals.get('total', 0)} فایل • 🎬 {totals.get('groups', 0)} فصل",
         "",
+        f"📥 {totals.get('total', 0)} فایل • 🎬 {totals.get('groups', 0)} فصل",
     ]
-    for row in rows:
+    for offset, row in enumerate(rows):
+        lines.append("")
         quality = format_quality(row.get("last_quality") or "—")
         lines.append(f"🎬 {_title(row)} • {quality}")
         lines.append(f"🕐 {fmt_tehran(row.get('last_at'))}")
     if total_pages > 1:
-        lines.append(f"\nصفحه {page + 1}/{total_pages}")
+        lines += ["", f"صفحه {page + 1}/{total_pages}"]
     hint = pick_text("history_hint", context) or "⭐ = افزودن به علاقه‌مندی‌ها"
-    lines.append(f"\n{hint}")
+    lines += ["", hint]
     return _fit("\n".join(lines))
 
 
@@ -648,7 +641,7 @@ async def open_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     continue_label = None
     candidate = _continue_candidate(user.id)
     if candidate:
-        continue_label = _short_title(candidate["anime_name"], 28)
+        continue_label = _trim_label(candidate["anime_name"], 28)
     await _show(
         update, context, text, home_keyboard(proactive, continue_label)
     )
@@ -993,7 +986,7 @@ def season_day_keyboard(
         rows.append(
             [
                 ib(
-                    _short_title(_season_title_label(row)),
+                    _trim_label(_season_title_label(row)),
                     callback_data=f"yuna:season_open:{ongoing_id}",
                     style="primary",
                 ),
@@ -1026,7 +1019,10 @@ def season_day_keyboard(
     return InlineKeyboardMarkup(rows)
 
 
-def _short_title(text: str, limit: int = 40) -> str:
+def _trim_label(text: str, limit: int = 40) -> str:
+    """برش متن آماده برای برچسب دکمه (نسخهٔ متنی — با `_short_title`
+    ردیفیِ بالای فایل اشتباه نشود؛ سایه‌اندازی قبلی باعث نمایش
+    دیکشنری خام در دکمه‌های تاریخچه/علاقه‌مندی می‌شد)."""
     text = str(text or "")
     return text[: limit - 1] + "…" if len(text) > limit else text
 
@@ -1169,7 +1165,7 @@ async def _render_subs(
         rows.append(
             [
                 ib(
-                    _short_title(_season_title_label(row)),
+                    _trim_label(_season_title_label(row)),
                     callback_data=f"yuna:season_open:{ongoing_id}",
                     style="primary",
                 ),
@@ -1189,10 +1185,12 @@ async def _render_subs(
 # فاز ۵: بخش خانوادگی، بازی حدس انیمه، آمار شخصی
 # ---------------------------------------------------------------------------
 async def _render_family(update: Update, context, page: int = 0) -> None:
-    total = db.count_family_groups()
+    # ۲.۰.۳: لیست بر اساس «نام انیمه» است (نه هر فصل جدا) و کلیک روی
+    # انیمه فقط فصل ۱ را می‌فرستد — یا اگر فقط فیلم دارد، همان فیلم را.
+    total = db.count_family_animes()
     total_pages = max(1, (total + SEASON_PAGE_SIZE - 1) // SEASON_PAGE_SIZE)
     page = min(max(0, page), total_pages - 1)
-    rows = db.list_family_groups(
+    rows = db.list_family_animes(
         limit=SEASON_PAGE_SIZE, offset=page * SEASON_PAGE_SIZE
     )
     lines = [
@@ -1210,7 +1208,7 @@ async def _render_family(update: Update, context, page: int = 0) -> None:
         base = page * SEASON_PAGE_SIZE
         for offset, row in enumerate(rows):
             lines.append(
-                f"{base + offset + 1}. {_season_title_label(row)}"
+                f"{base + offset + 1}. {row.get('anime_name') or ''}"
             )
         lines += ["", f"📄 صفحه {page + 1} از {total_pages} • {total} عنوان"]
     keyboard_rows = []
@@ -1218,7 +1216,7 @@ async def _render_family(update: Update, context, page: int = 0) -> None:
         keyboard_rows.append(
             [
                 ib(
-                    _short_title(_season_title_label(row)),
+                    _trim_label(row.get("anime_name") or ""),
                     callback_data=f"yuna:family_open:{row.get('share_code')}",
                     style="primary",
                 )
@@ -1276,7 +1274,7 @@ async def _render_game(update: Update, context, user_id: int) -> None:
     rows = [
         [
             ib(
-                _short_title(str(option), 42),
+                _trim_label(str(option), 42),
                 callback_data=f"yuna:game_pick:{idx}",
                 style="primary",
             )
@@ -1290,31 +1288,73 @@ async def _render_game(update: Update, context, user_id: int) -> None:
 async def _render_stats(update: Update, context, user_id: int) -> None:
     stats = db.get_user_stats(user_id)
     game = db.get_user_game_stats(user_id)
+    # ۲.۰.۳: «پرتکرارترین انیمه» حذف شد؛ رکورد روز، انیمه‌های یکتا،
+    # سالگرد آشنایی، فصل‌های درحال پخش و رتبه‌ها آمدند (درخواست مالک).
     lines = [
         "📊 آمار من",
         "",
         f"📥 کل دانلودها: {stats['total_downloads']}",
         f"🗓 این ماه: {stats['month_downloads']}",
         f"📅 روزهای فعال: {stats['active_days']} روز",
+        f"🎬 انیمه‌های یکتایی که دانلود کردی: {stats.get('unique_animes', 0)} تا",
     ]
-    top = stats.get("top_anime")
-    if top:
-        season_line = (
-            f" — فصل {top['season_num']}" if top.get("season_num") else ""
-        )
+    record = stats.get("record_day") or {}
+    if record.get("count"):
         lines.append(
-            f"🏆 پرتکرارترین انیمه: {top['anime_name']}{season_line}"
-            f" ({top['count']} دانلود)"
+            f"🏅 رکورد دانلود در یک روز: {record['count']} فایل"
+            f" ({record.get('date') or '؟'})"
         )
     else:
-        lines.append("🏆 پرتکرارترین انیمه: — (هنوز دانلودی نداری)")
+        lines.append("🏅 رکورد دانلود در یک روز: — (هنوز دانلودی نداری)")
+    lines.append(
+        f"👀 فصل‌های درحال پخشی که دنبال می‌کنی: "
+        f"{stats.get('watching_count', 0)} تا"
+    )
     lines += [
+        "",
         f"⭐ علاقه‌مندی‌ها: {stats['favorites_count']}",
         f"📥 درخواست‌های انیمه: {stats['requests_count']}",
+    ]
+    joined = stats.get("joined_at") or ""
+    if joined:
+        years = _anniversary_years(joined)
+        since = f" • {years} سال پیش" if years else ""
+        lines.append(f"🎂 از {fmt_tehran(joined)} اینجایی{since}")
+        if years:
+            lines.append("🎉 هر سال روز سالگردت یه پیام قشنگ از یونا می‌گیری 🐾")
+    rank = stats.get("download_rank") or {}
+    if rank.get("rank") and stats["total_downloads"]:
+        lines.append(
+            f"🏆 رتبه‌ات بین کاربرها: #{rank['rank']} از {rank.get('total', 0)} کاربر"
+        )
+    lines += [
         "",
         f"🎮 بازی حدس: امتیاز {game['score']} • بهترین زنجیره {game['best']}",
     ]
+    game_rank = stats.get("game_rank") or {}
+    if game_rank.get("rank") and game["score"]:
+        lines.append(
+            f"🏮 رتبه‌ات در بازی حدس: #{game_rank['rank']} "
+            f"از {game_rank.get('total', 0)} بازیکن"
+        )
     await _show(update, context, "\n".join(lines), back_keyboard())
+
+
+def _anniversary_years(first_seen: Any) -> int:
+    """تعداد سال‌های کامل گذشته از اولین آشنایی کاربر با ربات (۰ = تازه)."""
+    try:
+        from datetime import datetime
+
+        joined = datetime.strptime(str(first_seen)[:10], "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return 0
+    from datetime import date as _date
+
+    today = _date.today()
+    years = today.year - joined.year
+    if (today.month, today.day) < (joined.month, joined.day):
+        years -= 1
+    return max(0, years)
 
 
 async def _render_favorites(
@@ -1509,13 +1549,13 @@ async def maybe_send_yuna_sticker(
     category: Optional[str] = None,
     probability: float = 0.2,
 ) -> bool:
-    """ارسال استیکرِ یک دسته‌ی موقعیت‌محور — فقط برای پیام گاه‌به‌گاه.
+    """ارسال استیکرِ یک دسته‌ی موقعیت‌محور.
 
-    تصمیم مالک (ب۵+): استیکرها فعلاً فقط همراه پیام‌های گاه‌به‌گاه یونا
-    می‌روند و هیچ جای دیگری (خوشامد پنل، معرفی، تحویل و…) استفاده
-    نمی‌شوند. درصد ارسال از تنظیمات مالک می‌آید (`sticker_percent`،
-    پیش‌فرض ۵۰٪). استیکر از رجیستری دسته‌ها (`bot/yuna_stickers.py`)
-    برداشته می‌شود: دسته‌ی خواسته‌شده ← hello ← هر استیکر ثبت‌شده.
+    تصمیم مالک (ب۵+ و ۲.۰.۳): استیکرها همراه پیام‌های گاه‌به‌گاه یونا
+    و سلامِ `/start` می‌روند (نه خوشامد پنل، معرفی، تحویل و…). درصد
+    ارسال از تنظیمات مالک می‌آید (`sticker_percent`، پیش‌فرض ۵۰٪).
+    استیکر از رجیستری دسته‌ها (`bot/yuna_stickers.py`) برداشته می‌شود:
+    دسته‌ی خواسته‌شده ← hello ← هر استیکر ثبت‌شده.
     خطای ارسال هرگز پیام اصلی را خراب نمی‌کند.
     """
     try:
@@ -1857,6 +1897,51 @@ async def run_proactive_batch(bot) -> int:
     return sent
 
 
+async def run_anniversary_batch(bot) -> int:
+    """۲.۰.۳: پیام سالگرد آشنایی هر کاربر با ربات (هر سال یک‌بار).
+
+    کاندیدها از `db.get_anniversary_users` می‌آیند (امروز ماه‌روزِ
+    اولین حضور کاربر است و امسال هنوز پیامی نگرفته). کاربری که پیام
+    گاه‌به‌گاه را خاموش کرده باشد سالگرد هم نمی‌گیرد. حتی اگر ارسال
+    شکست بخورد امروز ثبت می‌شود تا فردا دوباره تلاش نشود.
+    """
+    try:
+        candidates = db.get_anniversary_users()
+    except Exception:  # noqa: BLE001 — حلقهٔ روزانه نباید بمیرد
+        logger.warning("خواندن سالگردهای امروز ناموفق بود", exc_info=True)
+        return 0
+    sent = 0
+    for candidate in candidates:
+        user_id = candidate.get("user_id")
+        if not user_id:
+            continue
+        user_id = int(user_id)
+        try:
+            if not db.get_yuna_proactive(user_id):
+                continue
+        except Exception:  # noqa: BLE001
+            pass
+        years = _anniversary_years(candidate.get("first_seen"))
+        template = pick_text("anniversary") or (
+            "🎂 سالگرد آشنایی‌مون مبارک! 🌿\n"
+            f"امروز {{years}} ساله که اینجایی رفیق؛ مرسی که همراهمی 🐾"
+        )
+        text = template.replace("{years}", str(years))
+        try:
+            await bot.send_message(user_id, text)
+            sent += 1
+        except TelegramError:
+            logger.debug("ارسال پیام سالگرد به %s ناموفق بود", user_id)
+        try:
+            db.record_yuna_proactive(user_id, "anniversary")
+        except Exception:  # noqa: BLE001
+            logger.debug("ثبت سالگرد برای %s ناموفق بود", user_id, exc_info=True)
+        await asyncio.sleep(1)
+    if sent:
+        logger.info("پیام سالگرد یونا: %s پیام در این نوبت ارسال شد", sent)
+    return sent
+
+
 async def maybe_send_yuna_intro(
     context: ContextTypes.DEFAULT_TYPE, user_id: int
 ) -> bool:
@@ -2162,6 +2247,21 @@ async def handle_yuna_callback(
 
     # --- خانه ---
     if data in ("yuna:home", "yuna:open"):
+        # ۲.۰.۳: دکمهٔ «باز کردن پنل» زیر پیام‌های گاه‌به‌گاه روی خودِ
+        # همان پیام است؛ همان پیام به پنل تبدیل می‌شود (ویرایش درجا)،
+        # نه اینکه یک پیام پنل تازه کنارش ارسال شود.
+        if query.message is not None:
+            try:
+                state["msg"] = (
+                    query.message.chat.id,
+                    query.message.message_id,
+                )
+                state["is_photo"] = bool(
+                    getattr(query.message, "photo", None)
+                )
+                _set_state(context, state)
+            except Exception:  # noqa: BLE001 — تبدیل نباید بازشدن را بشکند
+                logger.debug("ثبت پیام کلیک‌شده برای پنل یونا ناموفق بود", exc_info=True)
         await query.answer()
         await open_panel(update, context)
         return
@@ -2517,10 +2617,12 @@ async def handle_yuna_callback(
         _set_state(context, state)
         stats = db.record_game_result(user_id, correct)
         answer_name = options[answer_idx] if 0 <= answer_idx < len(options) else "؟"
+        # ۲.۰.۳: بین هر بخش یک خط خالی (درخواست مالک — خوانایی نتیجه)
         if correct:
             head = pick_text("game_correct", context) or "آفرین! 🎉 درست گفتی 🐾"
             lines = [
                 head,
+                "",
                 f"🎬 جواب: «{answer_name}»",
                 "",
                 f"🏆 امتیاز: {stats['score']} • 🔥 زنجیره: {stats['streak']} "
@@ -2535,7 +2637,9 @@ async def handle_yuna_callback(
             )
             lines = [
                 head,
+                "",
                 f"تو گفتی: «{chosen}»",
+                "",
                 f"جواب درست: «{answer_name}» 🎬",
                 "",
                 f"🏆 امتیاز: {stats['score']} • 🔥 زنجیره شکست! "

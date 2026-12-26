@@ -13,8 +13,8 @@
 
 import re  # R52: format_quality
 
-BOT_VERSION = "2.0.1"
-BOT_VERSION_DATE = "2026-12-25"
+BOT_VERSION = "2.0.3"
+BOT_VERSION_DATE = "2026-12-26"
 
 
 def format_quality(quality) -> str:
@@ -496,9 +496,10 @@ class Msg:
     )
     API_TEST_PORT_BUSY_DEAD = (
         "⚠️ پورت {port} اشغال است ولی هیچ پاسخی نمی‌دهد ({error}).\n\n"
-        "🔧 احتمالاً پروسهٔ جداگانهٔ `python3 -m bot.api.cli serve` "
-        "گیر کرده یا نیمه‌جان است. آن پروسه را ببند (یا سرور را "
-        "ری‌استارت کن) و دوباره «📡 تست اتصال» را بزن."
+        "🔧 ربات خودش پروسهٔ جداگانهٔ قدیمی `python3 -m bot.api.cli serve` "
+        "را پیدا و بست و دوباره تست کرد؛ اگر هنوز اشغال است یعنی برنامهٔ "
+        "دیگری این پورت را گرفته. آن برنامه را ببند یا پورت API را در "
+        "`.env` (API_PORT) عوض کن و دوباره «📡 تست اتصال» را بزن."
     )
     API_TEST_RESTARTED = "🔄 سرور API که پایین بود دوباره راه‌اندازی شد."
     API_TEST_LOCAL_DOWN = (

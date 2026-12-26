@@ -773,6 +773,11 @@ async def send_episode_files(
     delivered: List[Dict[str, Any]] = []   # (upload_data، تعداد ارسال‌شده)
     delivered_sessions: List[str] = []
 
+    # ۲.۰.۳: کپشن رندوم برای کل این ارسال یک‌بار انتخاب می‌شود
+    from .captions import pick_caption_for_batch
+
+    batch_caption = pick_caption_for_batch()
+
     for row in rows:
         if (row.get("status") or "active") != "active":
             continue
@@ -816,6 +821,7 @@ async def send_episode_files(
                     copied = await copy_upload_message(
                         context.bot, chat_id, from_chat_id, msg_id,
                         upload_data=upload_data,  # R55: متغیرهای کپشن
+                        caption_pick=batch_caption,  # ۲.۰.۳: یک کپشن برای کل بچ
                     )
                     file_ids.append(copied.message_id)
                     sent_count += 1

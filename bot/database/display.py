@@ -1,5 +1,6 @@
 """نام‌های ظاهری انیمه‌ها (جدول anime_display_names)."""
 
+import difflib
 import json
 import logging
 import sqlite3
@@ -13,6 +14,53 @@ from ..constants import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _norm_search_text(value: str) -> str:
+    """۲.۰.۳: نرمال‌سازی برای جستجوی مدیریت — کوچک‌کردن حروف، یکدست‌کردن
+    ی/ک عربی، جدا کردن علائم نگه‌دارنده به‌جای فاصله."""
+    text = str(value or "").lower()
+    text = text.replace("‌", " ")
+    text = text.replace("ي", "ی").replace("ك", "ک").replace("ة", "ه")
+    for ch in "-_./|()[]":
+        text = text.replace(ch, " ")
+    return " ".join(text.split())
+
+
+def _search_match_score(term_norm: str, candidate: str) -> int:
+    """۲.۰.۳: امتیاز مرتبط‌بودن یک نام با عبارت جستجو (۰ = بی‌ربط).
+
+    دقیق/ابتدای نام/پیش‌وند توکن بالاتر از صرفاً «زیررشته بودنِ» وسط یک
+    کلمه؛ برای غلط تایپی (مثل Shiky به‌جای Shiki) هم تطابق فازی هست.
+    """
+    name = _norm_search_text(candidate)
+    if not name or not term_norm:
+        return 0
+    if name == term_norm:
+        return 100
+    if name.startswith(term_norm):
+        return 90
+    name_tokens = name.split()
+    term_tokens = term_norm.split()
+    if term_tokens and all(
+        any(tok.startswith(tok_t) for tok in name_tokens)
+        for tok_t in term_tokens
+    ):
+        return 85
+    if term_tokens and all(tok_t in name_tokens for tok_t in term_tokens):
+        return 78
+    if len(term_norm) >= 3 and term_norm in name:
+        return 65
+    if len(term_norm) >= 3:
+        best = difflib.SequenceMatcher(None, term_norm, name).ratio()
+        for tok in name_tokens:
+            best = max(
+                best, difflib.SequenceMatcher(None, term_norm, tok).ratio()
+            )
+        if best >= 0.78:
+            return int(50 + best * 20)
+    return 0
+
 
 class DisplayMixin:
 
@@ -481,27 +529,49 @@ class DisplayMixin:
 
         result = list(groups.values())
 
+        # ۲.۰.۳: امتیاز مرتبط‌بودن هر گروه برای مرتب‌سازی نتایج جستجو
+        search_scores: Dict[int, int] = {}
         if term:
-            needle = term.lower()
+            term_norm = _norm_search_text(term)
             # R16: اسم‌های جستجوی اضافی هم والد خود را بالا می‌آورند —
             # all_extras=False فقط دامنهٔ «انیمه» را حساب می‌کند (مبنای
             # تصمیم «پرش مستقیم» در handle_search_input).
-            extra_hit_names = {
-                row["anime_name"]
-                for row in self.search_extra_names(needle)
-                if all_extras or row["scope"] == "anime"
-            }
-            result = [
-                group
-                for group in result
-                if needle in group["display_name"].lower()
-                or any(
-                    needle in name.lower() for name in group["names"]
+            extras_by_name: Dict[str, List[str]] = {}
+            for row in self.search_extra_names(term):
+                if not all_extras and row["scope"] != "anime":
+                    continue
+                extras_by_name.setdefault(row["anime_name"], []).append(
+                    row["extra_name"]
                 )
-                or any(
-                    name in extra_hit_names for name in group["names"]
+            filtered = []
+            for group in result:
+                candidates = [group["display_name"], *group["names"]]
+                score = max(
+                    (
+                        _search_match_score(term_norm, cand)
+                        for cand in candidates
+                    ),
+                    default=0,
                 )
-            ]
+                extra_candidates = [
+                    extra
+                    for name in group["names"]
+                    for extra in extras_by_name.get(name, [])
+                ]
+                if extra_candidates:
+                    score = max(
+                        score,
+                        max(
+                            _search_match_score(term_norm, extra)
+                            for extra in extra_candidates
+                        ),
+                    )
+                # آستانه: زیررشتهٔ وسط کلمه (۶۵) به بالا یا فازیِ قوی؛
+                # نتایج بی‌ربط قدیمی (صرف وجود زیررشته در اسم اضافی) حذف‌اند.
+                if score >= 60:
+                    search_scores[id(group)] = score
+                    filtered.append(group)
+            result = filtered
 
         # اعضا با همان کلید مرتب‌سازی سطح ۲ (سریالی اول، سینمایی آخر)
         for group in result:
@@ -521,6 +591,10 @@ class DisplayMixin:
             result.sort(key=lambda group: group["links"], reverse=True)
         else:  # alpha (پیش‌فرض)
             result.sort(key=lambda group: group["display_name"])
+
+        if term and search_scores:
+            # ۲.۰.۳: در جستجو مرتبط‌ترین اول (مرتب‌سازی پایدار روی ترتیب پایه)
+            result.sort(key=lambda group: -search_scores.get(id(group), 0))
 
         for group in result:
             group.pop("last_created", None)
