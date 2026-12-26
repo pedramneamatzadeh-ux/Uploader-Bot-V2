@@ -649,30 +649,20 @@ class GroupLinkMixin:
         part_key = (0, int(part)) if part.isdigit() else (1, 0)
         return (cinema, season_key, part_key, season, part)
 
-    def list_family_animes(
-        self, limit: int = 50, offset: int = 0
-    ) -> List[Dict[str, Any]]:
-        """۲.۰.۳: انیمه‌های خانوادگی — هر انیمه یک ردیف، با `share_code`
-        گروه هدف (فصل ۱؛ اگر فقط فیلم بود همان فیلم). مبنای صفحهٔ
-        «👨‍👩‍👧 خانوادگی» پنل کاربر."""
+    def _family_merged_animes(self) -> List[Dict[str, Any]]:
+        """۲.۰.۴: انیمه‌های خانوادگی ادغام‌شده بر اساس نام ظاهری مؤثر.
+
+        گروه‌هایی (فصل/فیلم) که در مدیریت فایل‌ها زیر یک نام ظاهری
+        می‌آیند — حتی با نام واقعی متفاوت، مثل فیلم
+        «Spy x Family: Code: White» زیر «Spy x Family» — اینجا هم یک
+        انیمه حساب می‌شوند. هر ورودی: display_name + names (نام‌های
+        واقعی) + works (همهٔ گروه‌های خانوادگی، مرتب با کلید هدف) +
+        share_code گروه هدف (فصل ۱؛ اگر فقط فیلم بود همان فیلم).
+        """
         with self.connect() as connection:
-            names = [
-                row[0]
+            fam_rows = [
+                dict(row)
                 for row in connection.execute(
-                    """
-                    SELECT anime_name FROM group_links
-                    WHERE COALESCE(is_family, 0) = 1
-                      AND COALESCE(status, 'active') = 'active'
-                    GROUP BY anime_name
-                    ORDER BY anime_name COLLATE NOCASE ASC
-                    LIMIT ? OFFSET ?
-                    """,
-                    (int(limit), int(offset)),
-                ).fetchall()
-            ]
-            result = []
-            for name in names:
-                rows = connection.execute(
                     """
                     SELECT anime_name,
                            COALESCE(anime_type, '') AS anime_type,
@@ -680,30 +670,77 @@ class GroupLinkMixin:
                            COALESCE(part_num, '') AS part_num,
                            share_code
                     FROM group_links
-                    WHERE anime_name = ?
-                      AND COALESCE(is_family, 0) = 1
+                    WHERE COALESCE(is_family, 0) = 1
                       AND COALESCE(status, 'active') = 'active'
-                    """,
-                    (name,),
+                    """
                 ).fetchall()
-                groups = [dict(row) for row in rows]
-                if not groups:
-                    continue
-                target = min(groups, key=self._family_target_key)
-                target["is_cinema"] = (
-                    1 if (target.get("anime_type") or "") == "سینمایی" else 0
-                )
-                result.append(target)
+            ]
+        if not fam_rows:
+            return []
+        # نگاشت (نام واقعی، فصل، پارت، نوع) ← نام ظاهری مؤثر سطح ۱
+        display_of: Dict[tuple, str] = {}
+        try:
+            for group in self._display_name_rows():
+                for member in group.get("members") or []:
+                    display_of[
+                        (
+                            member.get("anime_name"),
+                            member.get("season_num") or "",
+                            member.get("part_num") or "",
+                            member.get("anime_type") or "",
+                        )
+                    ] = group["display_name"]
+        except Exception:  # noqa: BLE001 — فالبک: خود نام واقعی
+            display_of = {}
+        merged: Dict[str, Dict[str, Any]] = {}
+        for row in fam_rows:
+            key = (
+                row["anime_name"],
+                row.get("season_num") or "",
+                row.get("part_num") or "",
+                row.get("anime_type") or "",
+            )
+            display = display_of.get(key) or row["anime_name"]
+            entry = merged.setdefault(
+                display,
+                {
+                    "display_name": display,
+                    "anime_name": display,
+                    "names": [],
+                    "works": [],
+                },
+            )
+            if row["anime_name"] not in entry["names"]:
+                entry["names"].append(row["anime_name"])
+            entry["works"].append(row)
+        result = []
+        for display in sorted(merged, key=lambda d: str(d).lower()):
+            entry = merged[display]
+            entry["works"].sort(key=self._family_target_key)
+            target = entry["works"][0]
+            entry["share_code"] = target.get("share_code")
+            entry["season_num"] = target.get("season_num") or ""
+            entry["part_num"] = target.get("part_num") or ""
+            entry["anime_type"] = target.get("anime_type") or ""
+            entry["is_cinema"] = (
+                1 if (target.get("anime_type") or "") == "سینمایی" else 0
+            )
+            result.append(entry)
         return result
 
+    def list_family_animes(
+        self, limit: int = 50, offset: int = 0
+    ) -> List[Dict[str, Any]]:
+        """۲.۰.۳/۲.۰.۴: انیمه‌های خانوادگی — هر انیمه (بر اساس نام
+        ظاهری) یک ردیف با `works` (آثار) و `share_code` گروه هدف.
+        مبنای صفحهٔ «👨‍👩‍👧 خانوادگی» پنل کاربر."""
+        merged = self._family_merged_animes()
+        start = max(0, int(offset))
+        return merged[start:start + max(0, int(limit))]
+
     def count_family_animes(self) -> int:
-        """تعداد انیمه‌های یکتای خانوادگی (مبنای صفحه‌بندی پنل کاربر)."""
-        with self.connect() as connection:
-            return connection.execute(
-                "SELECT COUNT(DISTINCT anime_name) FROM group_links "
-                "WHERE COALESCE(is_family, 0) = 1 "
-                "AND COALESCE(status, 'active') = 'active'"
-            ).fetchone()[0]
+        """تعداد انیمه‌های یکتای خانوادگی بر اساس نام ظاهری (۲.۰.۴)."""
+        return len(self._family_merged_animes())
 
     def count_group_links(self) -> int:
         with self.connect() as connection:
