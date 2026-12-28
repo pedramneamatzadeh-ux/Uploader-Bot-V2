@@ -69,7 +69,7 @@ from .extras import (
     show_extras_panel,
     start_extras_add,
 )
-from .groups import show_group_list
+from .groups import _group_photo_names, show_group_list, show_group_photo_screen
 from .list_l1 import show_link_list
 from .more import more_group, more_state, show_more_settings
 from .qualities import show_quality_list
@@ -551,19 +551,37 @@ async def _dispatch_management(
         await show_episode_list(chat_id, context)
         return MANAGE_EPISODES
 
-    # ۲.۰.۵: آغاز افزودن/تعویض عکس پنل لینک فصل کل انیمه (از سطح ۲)
+    # ۲.۰.۶: صفحهٔ عکس پنل فصل — درجا روی همان پیام لیست (مثل خلاصه داستان)
     if data == "mg_group_photo":
+        await query.answer()
+        await show_group_photo_screen(chat_id, context)
+        return MANAGE_GROUPS
+
+    if data == "mg_group_photo_add":
         manage["group_photo_wait"] = True
         context.user_data["manage"] = manage
         await query.answer()
-        if query.message is not None:
-            await query.message.reply_text(
-                "🖼️ عکس پنل فصل این انیمه را بفرست (به‌صورت عکس) تا روی "
-                "پنل لینک فصلِ همهٔ فصل‌ها و فیلم‌هایش بیاید.\n"
-                "یا لینک/آیدی پیام عکس در کانال را بنویس.\n"
-                "برای حذف عکس فعلی «حذف» و برای لغو «لغو» را بفرست."
-            )
+        await query.edit_message_text(
+            "🖼️ عکس را همین‌جا به‌صورت عکس بفرست، یا لینک/آیدی پیام عکس "
+            "در کانال را بنویس.\n"
+            "برای حذف عکس فعلی «حذف» و برای لغو «لغو» را بفرست.",
+            reply_markup=InlineKeyboardMarkup(
+                [[ib("🔙 بازگشت به عکس پنل فصل", callback_data="mg_group_photo")]]
+            ),
+        )
         return MANAGE_GROUP_PHOTO
+
+    if data == "mg_group_photo_del":
+        for _name in _group_photo_names(manage):
+            db.delete_group_panel_photo(_name)
+        await query.answer("🗑️ عکس حذف شد")
+        await show_group_photo_screen(chat_id, context)
+        return MANAGE_GROUPS
+
+    if data == "mg_group_photo_back":
+        await query.answer()
+        await show_group_list(chat_id, context)
+        return MANAGE_GROUPS
 
     # ۲.۰.۳: تاگل «خانوادگی» کل انیمه از سطح ۲ (همهٔ فصل/پارت/فیلم)
     if data == "mg_family_anime":
