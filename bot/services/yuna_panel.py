@@ -439,19 +439,20 @@ def history_keyboard(
     page: int,
     total_pages: int,
 ) -> InlineKeyboardMarkup:
-    # ۲.۰.۷: برگشت آزمایشی به چیدمان کنارهم مثل قبل (به درخواست مالک برای
-    # تست دوباره — اسم کوتاه + دکمهٔ آیکون ⭐/☆ در همان ردیف).
+    # ۲.۰.۷: برگشت آزمایشی به چیدمان کنارهم مثل قبل؛ روی ۲.۰.۸ (بدون تغییر
+    # شماره نسخه، درخواست مالک): اسم روی دکمه کوتاه‌تر (۲۰ ← ۱۴) و روی
+    # دکمهٔ کنار به‌جای ستارهٔ تنها، متن «افزودن به علاقه‌مندی».
     rows = []
     for idx, (row, is_fav) in enumerate(items):
         rows.append(
             [
                 ib(
-                    f"🎬 {_short_title(row, 20)}",
+                    f"🎬 {_short_title(row, 14)}",
                     callback_data=f"yuna:hist_open:{idx}",
                     style="primary",
                 ),
                 ib(
-                    "⭐" if is_fav else "☆",
+                    "⭐ برداشتن از علاقه‌مندی" if is_fav else "☆ افزودن به علاقه‌مندی",
                     callback_data=f"yuna:hist_fav:{idx}",
                     style="primary",  # آبی (درخواست مالک) — نه سبز پیش‌فرض
                 ),
@@ -467,17 +468,17 @@ def favorites_keyboard(
     page: int,
     total_pages: int,
 ) -> InlineKeyboardMarkup:
-    # ۲.۰.۷: مثل تاریخچه — برگشت آزمایشی به کنارهم مثل قبل (اسم + 🗑️ در یک ردیف).
+    # ۲.۰.۷/۲.۰.۸: مثل تاریخچه — کنارهم (اسم کوتاه‌تر ۱۴ + متن «حذف» روی دکمهٔ کنار).
     rows = []
     for idx, row in enumerate(items):
         rows.append(
             [
                 ib(
-                    f"🎬 {_short_title(row, 20)}",
+                    f"🎬 {_short_title(row, 14)}",
                     callback_data=f"yuna:fav_open:{idx}",
                     style="primary",
                 ),
-                ib("🗑️", callback_data=f"yuna:fav_del:{idx}", style="danger"),
+                ib("🗑️ حذف", callback_data=f"yuna:fav_del:{idx}", style="danger"),
             ]
         )
     rows += _nav_rows(page, total_pages, "yuna:favs")
