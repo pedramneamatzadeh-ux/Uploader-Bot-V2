@@ -228,25 +228,25 @@ async def show_group_photo_screen(chat_id: int, context: ContextTypes.DEFAULT_TY
         "این عکس روی پنل لینک فصلِ همهٔ فصل‌ها و فیلم‌های این انیمه "
         "می‌آید؛ در نبودش بنر یونا می‌ماند."
     )
-    keyboard = [
-        [
-            ib(
-                "🔄 تغییر عکس" if has_photo else "➕ افزودن عکس",
-                callback_data="mg_group_photo_add",
-                style="success",
-            )
-        ]
-    ]
+    # ۲.۰.۷: وقتی عکس دارد، «تغییر» و «حذف» کنار هم در یک ردیف‌اند و حذف آبی است.
+    add_or_change = ib(
+        "🔄 تغییر عکس" if has_photo else "➕ افزودن عکس",
+        callback_data="mg_group_photo_add",
+        style="success",
+    )
     if has_photo:
-        keyboard.append(
+        keyboard = [
             [
+                add_or_change,
                 ib(
                     "🗑️ حذف عکس",
                     callback_data="mg_group_photo_del",
-                    style="danger",
-                )
+                    style="primary",  # آبی (درخواست مالک در ۲.۰.۷)
+                ),
             ]
-        )
+        ]
+    else:
+        keyboard = [[add_or_change]]
     keyboard.append([ib("◀️ بازگشت", callback_data="mg_group_photo_back")])
     markup = InlineKeyboardMarkup(keyboard)
     msg_id = manage.get("list_message_id")

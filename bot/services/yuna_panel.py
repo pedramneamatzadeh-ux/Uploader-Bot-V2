@@ -432,8 +432,8 @@ def history_keyboard(
     page: int,
     total_pages: int,
 ) -> InlineKeyboardMarkup:
-    # ۲.۰.۶: هر دکمه در ردیف جدا — دو دکمه در یک ردیف از عرض متن بیرون
-    # می‌زد (عرض ذاتی ردیف از متن بیشتر می‌شد)؛ ردیف تکی دقیقاً هم‌عرض متن است.
+    # ۲.۰.۷: برگشت آزمایشی به چیدمان کنارهم مثل قبل (به درخواست مالک برای
+    # تست دوباره — اسم کوتاه + دکمهٔ آیکون ⭐/☆ در همان ردیف).
     rows = []
     for idx, (row, is_fav) in enumerate(items):
         rows.append(
@@ -442,16 +442,12 @@ def history_keyboard(
                     f"🎬 {_short_title(row, 20)}",
                     callback_data=f"yuna:hist_open:{idx}",
                     style="primary",
-                )
-            ]
-        )
-        rows.append(
-            [
+                ),
                 ib(
-                    "⭐ توی علاقه‌مندی‌هاست — بردار" if is_fav else "☆ افزودن به علاقه‌مندی‌ها",
+                    "⭐" if is_fav else "☆",
                     callback_data=f"yuna:hist_fav:{idx}",
                     style="primary",  # آبی (درخواست مالک) — نه سبز پیش‌فرض
-                )
+                ),
             ]
         )
     rows += _nav_rows(page, total_pages, "yuna:hist")
@@ -464,7 +460,7 @@ def favorites_keyboard(
     page: int,
     total_pages: int,
 ) -> InlineKeyboardMarkup:
-    # ۲.۰.۶: مثل تاریخچه — هر دکمه در ردیف جدا (هم‌عرض متن، بدون بیرون‌زدگی)
+    # ۲.۰.۷: مثل تاریخچه — برگشت آزمایشی به کنارهم مثل قبل (اسم + 🗑️ در یک ردیف).
     rows = []
     for idx, row in enumerate(items):
         rows.append(
@@ -473,16 +469,8 @@ def favorites_keyboard(
                     f"🎬 {_short_title(row, 20)}",
                     callback_data=f"yuna:fav_open:{idx}",
                     style="primary",
-                )
-            ]
-        )
-        rows.append(
-            [
-                ib(
-                    "🗑️ حذف از علاقه‌مندی‌ها",
-                    callback_data=f"yuna:fav_del:{idx}",
-                    style="danger",
-                )
+                ),
+                ib("🗑️", callback_data=f"yuna:fav_del:{idx}", style="danger"),
             ]
         )
     rows += _nav_rows(page, total_pages, "yuna:favs")
