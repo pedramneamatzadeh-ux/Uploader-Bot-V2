@@ -426,6 +426,12 @@ class CoreMixin:
                 CREATE INDEX IF NOT EXISTS idx_proactive_user
                     ON yuna_proactive_log(user_id, sent_at);
 
+                CREATE TABLE IF NOT EXISTS light_novel_votes (
+                    user_id INTEGER PRIMARY KEY,
+                    choice TEXT NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
                 """
             )
 

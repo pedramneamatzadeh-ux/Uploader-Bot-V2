@@ -30,6 +30,18 @@ SUPPORT_CLOSED = "closed"
 SUPPORT_MSG_USER = "user"
 SUPPORT_MSG_ADMIN = "admin"
 
+# رأی علاقه‌مندی لایت ناول یونا (۲.۰.۸): هر کاربر یک رأی، قابل تغییر
+LIGHT_NOVEL_CHOICE_LOVE_SOON = "love_soon"
+LIGHT_NOVEL_CHOICE_LIKE = "like"
+LIGHT_NOVEL_CHOICE_IDC = "idc"
+LIGHT_NOVEL_CHOICE_DISLIKE = "dislike"
+LIGHT_NOVEL_CHOICES = (
+    LIGHT_NOVEL_CHOICE_LOVE_SOON,
+    LIGHT_NOVEL_CHOICE_LIKE,
+    LIGHT_NOVEL_CHOICE_IDC,
+    LIGHT_NOVEL_CHOICE_DISLIKE,
+)
+
 
 class YunaMixin:
 
@@ -1476,3 +1488,47 @@ class YunaMixin:
                 (user_id,),
             ).fetchone()
         return bool(row and row[0])
+
+    # ------------------------------------------------------------------
+    # رأی علاقه‌مندی لایت ناول یونا (۲.۰.۸)
+    # ------------------------------------------------------------------
+    def set_light_novel_vote(self, user_id: int, choice: str) -> bool:
+        """ثبت/تغییر رأی کاربر؛ انتخاب نامعتبر رد می‌شود."""
+        if choice not in LIGHT_NOVEL_CHOICES:
+            return False
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO light_novel_votes (user_id, choice, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    choice = excluded.choice,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (int(user_id), choice),
+            )
+        return True
+
+    def get_light_novel_vote(self, user_id: int) -> Optional[str]:
+        """رأی فعلی کاربر یا None اگر هنوز رأی نداده."""
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT choice FROM light_novel_votes WHERE user_id = ?",
+                (int(user_id),),
+            ).fetchone()
+        return row[0] if row else None
+
+    def get_light_novel_vote_counts(self) -> Dict[str, int]:
+        """شمارش رأی‌ها برای همهٔ انتخاب‌ها (صفر برای بی‌رأی‌ها)."""
+        counts: Dict[str, int] = {choice: 0 for choice in LIGHT_NOVEL_CHOICES}
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT choice, COUNT(*) AS n FROM light_novel_votes
+                GROUP BY choice
+                """
+            ).fetchall()
+        for row in rows:
+            if row[0] in counts:
+                counts[row[0]] = int(row[1])
+        return counts

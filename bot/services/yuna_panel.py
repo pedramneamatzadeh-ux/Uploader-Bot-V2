@@ -348,9 +348,11 @@ def home_keyboard(
     """چیدمان دوتایی: دکمه‌های مرتبط کنار هم.
 
     ردیف‌ها: کتابخانه‌ی من (تاریخچه+علاقه‌مندی‌ها)، گرفتن انیمه
-    (درخواست+غافلگیری)، «بدونید خوبه»، و در انتها — همیشه پایین،
-    بالای دکمه‌ی بستن — پشتیبانی کنار کلید پیام گاه‌به‌گاه یونا
-    (درخواست مالک: این دو ردیف با اضافه‌شدن دکمه‌ی تازه بالا نمی‌آیند).
+    (درخواست+غافلگیری)، انیمه‌های این فصل، «لایت ناول یونا» تکی و
+    توی چشم بالای ردیف خانوادگی+بازی حدس (۲.۰.۸، درخواست مالک)،
+    «آمار من»+«بدونید خوبه» کنار هم بالای پشتیبانی، و در انتها —
+    همیشه پایین، بالای دکمه‌ی بستن — پشتیبانی کنار کلید پیام
+    گاه‌به‌گاه یونا.
 
     لینک مستقیم پنل دکمه‌ی کاربر نیست؛ در پنل ادمین است تا مالک کپی‌اش کند.
 
@@ -377,12 +379,13 @@ def home_keyboard(
             ib("🔔 اعلان‌های من", callback_data="yuna:subs:0", style="primary"),
             ib("📺 انیمه‌های این فصل", callback_data="yuna:season", style="primary"),
         ],
-        # فاز ۵: خانوادگی + بازی حدس کنار هم، آمار شخصی جدا
+        # ۲.۰.۸: لایت ناول یونا — دکمهٔ مهم، تکی و توی چشم، بالای خانوادگی
+        [ib("📚 لایت ناول یونا", callback_data="yuna:lnovel", style="primary")],
+        # فاز ۵: خانوادگی + بازی حدس کنار هم
         [
             ib("🎮 بازی حدس", callback_data="yuna:game", style="primary"),
             ib("👨‍👩‍👧 خانوادگی", callback_data="yuna:family:0", style="primary"),
         ],
-        [ib("📊 آمار من", callback_data="yuna:stats", style="primary")],
     ]
     # فاز ۴: «ادامه بده هوشمند» — فقط وقتی قسمت بعدِ انیمهٔ درحال پخش هست
     if continue_label:
@@ -391,7 +394,11 @@ def home_keyboard(
                 callback_data="yuna:continue", style="primary")]
         )
     rows += [
-        [ib("💡 بدونید خوبه", callback_data="yuna:tips", style="primary")],
+        # ۲.۰.۸: آمار من + بدونید خوبه کنار هم، بالای پشتیبانی (درخواست مالک)
+        [
+            ib("📊 آمار من", callback_data="yuna:stats", style="primary"),
+            ib("💡 بدونید خوبه", callback_data="yuna:tips", style="primary"),
+        ],
         [
             ib("🛟 پشتیبانی", callback_data="yuna:sup", style="success"),  # سبز (فقط این دو دکمه‌ی خانه)
             ib(pro_label, callback_data="yuna:pro", style="success"),  # سبز
@@ -432,8 +439,8 @@ def history_keyboard(
     page: int,
     total_pages: int,
 ) -> InlineKeyboardMarkup:
-    # ۲.۰.۶: هر دکمه در ردیف جدا — دو دکمه در یک ردیف از عرض متن بیرون
-    # می‌زد (عرض ذاتی ردیف از متن بیشتر می‌شد)؛ ردیف تکی دقیقاً هم‌عرض متن است.
+    # ۲.۰.۷: برگشت آزمایشی به چیدمان کنارهم مثل قبل (به درخواست مالک برای
+    # تست دوباره — اسم کوتاه + دکمهٔ آیکون ⭐/☆ در همان ردیف).
     rows = []
     for idx, (row, is_fav) in enumerate(items):
         rows.append(
@@ -442,16 +449,12 @@ def history_keyboard(
                     f"🎬 {_short_title(row, 20)}",
                     callback_data=f"yuna:hist_open:{idx}",
                     style="primary",
-                )
-            ]
-        )
-        rows.append(
-            [
+                ),
                 ib(
-                    "⭐ توی علاقه‌مندی‌هاست — بردار" if is_fav else "☆ افزودن به علاقه‌مندی‌ها",
+                    "⭐" if is_fav else "☆",
                     callback_data=f"yuna:hist_fav:{idx}",
                     style="primary",  # آبی (درخواست مالک) — نه سبز پیش‌فرض
-                )
+                ),
             ]
         )
     rows += _nav_rows(page, total_pages, "yuna:hist")
@@ -464,7 +467,7 @@ def favorites_keyboard(
     page: int,
     total_pages: int,
 ) -> InlineKeyboardMarkup:
-    # ۲.۰.۶: مثل تاریخچه — هر دکمه در ردیف جدا (هم‌عرض متن، بدون بیرون‌زدگی)
+    # ۲.۰.۷: مثل تاریخچه — برگشت آزمایشی به کنارهم مثل قبل (اسم + 🗑️ در یک ردیف).
     rows = []
     for idx, row in enumerate(items):
         rows.append(
@@ -473,16 +476,8 @@ def favorites_keyboard(
                     f"🎬 {_short_title(row, 20)}",
                     callback_data=f"yuna:fav_open:{idx}",
                     style="primary",
-                )
-            ]
-        )
-        rows.append(
-            [
-                ib(
-                    "🗑️ حذف از علاقه‌مندی‌ها",
-                    callback_data=f"yuna:fav_del:{idx}",
-                    style="danger",
-                )
+                ),
+                ib("🗑️", callback_data=f"yuna:fav_del:{idx}", style="danger"),
             ]
         )
     rows += _nav_rows(page, total_pages, "yuna:favs")
@@ -782,6 +777,75 @@ def tip_topic_keyboard(page: int = 0) -> InlineKeyboardMarkup:
     ]
     rows += _back_rows()
     return InlineKeyboardMarkup(rows)
+
+
+# ---------------------------------------------------------------------------
+# لایت ناول یونا (۲.۰.۸): فعلاً صفحهٔ توضیحات + رأی علاقه‌مندی
+# ---------------------------------------------------------------------------
+
+# کلید رأی، برچسب دکمه و برچسب متنی (فارسی اول) هر انتخاب
+LIGHT_NOVEL_VOTE_OPTIONS = (
+    ("love_soon", "🔥 زودتر بیاد", "زودتر بیاد، خیلی دوست دارم"),
+    ("like", "💚 دوست دارم بیاد", "دوست دارم بیاد"),
+    ("idc", "😐 برام مهم نیست", "برام مهم نیست"),
+    ("dislike", "🙅 دوست ندارم بیاد", "دوست ندارم بیاد"),
+)
+LIGHT_NOVEL_VOTE_KEYS = {key for key, _btn, _txt in LIGHT_NOVEL_VOTE_OPTIONS}
+LIGHT_NOVEL_VOTE_LABELS = {key: txt for key, _btn, txt in LIGHT_NOVEL_VOTE_OPTIONS}
+
+
+def light_novel_text(
+    vote: Optional[str] = None,
+    counts: Optional[Dict[str, int]] = None,
+) -> str:
+    """متن صفحهٔ لایت ناول: توضیح + رأی تو + شمارش رأی‌ها (با فاصله)."""
+    counts = counts or {}
+    lines = [
+        "📚 لایت ناول یونا 🐾",
+        "",
+        "لایت ناول یونا هنوز آماده نشده رفیق 🌿",
+        "",
+        "• لایت ناول نسخهٔ نوشتاری داستان انیمه‌ست و تصویرهایش گاه‌به‌گاه میان صفحه‌ها می‌آیند.",
+        "",
+        "• فهرست سایت‌ها و فایل‌های هر چپتر و ولوم وقتی آماده شد همین‌جا می‌آید تا راحت پیداشان کنی.",
+        "",
+        "• نظرت رو با دکمه‌های پایین بگو؛ رأیت رو هر وقت خواستی می‌تونی عوض کنی.",
+    ]
+    if vote in LIGHT_NOVEL_VOTE_LABELS:
+        lines += ["", f"• رأی تو: {LIGHT_NOVEL_VOTE_LABELS[vote]} ✅"]
+    lines += ["", "📊 رأی‌های تا اینجا:"]
+    for key, _btn, txt in LIGHT_NOVEL_VOTE_OPTIONS:
+        lines += ["", f"• {txt}: {int(counts.get(key, 0))} نفر"]
+    lines += ["", "🐾 مرسی که نظرت رو گفتی رفیق 🌿"]
+    return _fit("\n".join(lines))
+
+
+def light_novel_keyboard(vote: Optional[str] = None) -> InlineKeyboardMarkup:
+    """دکمه‌های رأی لایت ناول — هر انتخاب در ردیف خودش؛ رأی فعلی با ✅."""
+    rows = [
+        [
+            ib(
+                f"✅ {btn}" if vote == key else btn,
+                callback_data=f"yuna:lnovel_vote:{key}",
+                style="primary",
+            )
+        ]
+        for key, btn, _txt in LIGHT_NOVEL_VOTE_OPTIONS
+    ]
+    rows += _back_rows()
+    return InlineKeyboardMarkup(rows)
+
+
+async def _render_light_novel(update: Update, context, user_id: int) -> None:
+    """صفحهٔ لایت ناول با رأی فعلی کاربر و شمارش رأی‌ها."""
+    try:
+        vote = db.get_light_novel_vote(user_id)
+        counts = db.get_light_novel_vote_counts()
+    except Exception:  # noqa: BLE001 — رأی نباید پنل را بشکند
+        vote, counts = None, {}
+    await _show(
+        update, context, light_novel_text(vote, counts), light_novel_keyboard(vote)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2768,6 +2832,23 @@ async def handle_yuna_callback(
             tip_topic_text(topic_key),
             tip_topic_keyboard(tip_page),
         )
+        return
+
+    # --- لایت ناول یونا: صفحهٔ توضیحات + رأی علاقه‌مندی (۲.۰.۸) ---
+    if data.startswith("yuna:lnovel_vote:"):
+        choice = parts[2] if len(parts) > 2 else ""
+        if choice not in LIGHT_NOVEL_VOTE_KEYS or not db.set_light_novel_vote(
+            user_id, choice
+        ):
+            await query.answer("❌ انتخاب نامعتبر بود 🌿", show_alert=True)
+            return
+        await query.answer("🌿 رأیت ثبت شد، مرسی رفیق")
+        await _render_light_novel(update, context, user_id)
+        return
+
+    if data == "yuna:lnovel":
+        await query.answer()
+        await _render_light_novel(update, context, user_id)
         return
 
     # --- غافلگیری: فقط پیشنهاد (ارسال با دکمه‌ی «بفرستش» است) ---
