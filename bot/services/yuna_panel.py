@@ -16,7 +16,12 @@ import random
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputMediaPhoto,
+    Update,
+)
 from telegram.error import Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
@@ -33,6 +38,7 @@ logger = logging.getLogger(__name__)
 PANEL_KEY = "yuna_panel"
 HISTORY_PAGE_SIZE = 4
 FAVORITES_PAGE_SIZE = 4
+FAMILY_PAGE_SIZE = 5  # ۲.۰.۵: درخواست مالک — صفحهٔ خانوادگی ۵ انیمه در هر صفحه
 REQUEST_PAGE_SIZE = 4
 SEASON_PAGE_SIZE = 8  # فاز ۳: عنوان‌های هر روز در «انیمه‌های این فصل»
 # فاز ب۳: عمر پرامپت ثبت درخواست (ثانیه) — بعدش متن‌های کاربر آزادند
@@ -40,18 +46,134 @@ REQ_PENDING_TTL = 300
 SUP_PENDING_TTL = 300  # فاز ب۴: عمر پرامپت پیام پشتیبانی
 PANEL_START_ARG = "yuna"  # لینک مستقیم پنل: ?start=yuna
 
-# بخش «💡 بدونید خوبه»: راهنمای انتخاب کیفیت و انکود (متن مالک با صدای یونا؛
-# آغاز صفحه چرخان است، بدنه متن آموزشی ثابت ولی اول‌شخص و به لحن یوناست)
-GUIDE_BODY = (
-    "🎞 راهنمای انتخاب کیفیت و انکود\n\n"
-    "یه راز کوچیک از کارگاهم: اگه کنار کیفیت فایل عبارت AV1 یا x265 "
-    "دیدی، یعنی اون نسخه با یه روش فشرده‌سازی بهینه‌تر انکود شده؛ "
-    "معمولاً با حجم کمتر، همون کیفیت تصویر نسخه‌های معمولی رو می‌ده 🐾\n\n"
-    "پس اگه همیشه به‌خاطر حجم فایل می‌رفتی سراغ 480p، یه بار "
-    "کیفیت‌های بالاتر با انکود AV1 یا x265 رو هم امتحان کن؛ ممکنه با "
-    "حجم مناسب، تصویر به‌مراتب بهتری بگیری. شیرو هم تأیید می‌کنه، "
-    "البته بعد از چرت نیم‌روزیش 😼"
-)
+# بخش «💡 بدونید خوبه» (۲.۰.۵): فهرست موضوع‌های آموزشی با صدای یونا —
+# هر موضوع یک صفحهٔ کوتاه (در حد سقف کپشن عکس پنل). درخواست مالک.
+GUIDE_TOPICS = [
+    (
+        "quality",
+        "🎬 راهنمای انتخاب کیفیت تصویر",
+        "🎬 راهنمای انتخاب کیفیت تصویر 🌿\n"
+        "• 480p: سبک‌ترین حجم؛ برای موبایل و اینترنت ضعیف خوبه، روی تلویزیون بزرگ کمی تار دیده می‌شه.\n"
+        "• 720p: تعادل خوب حجم و وضوح؛ برای گوشی و لپ‌تاپ عالیه.\n"
+        "• 1080p: وضوح کامل (Full HD)؛ برای تلویزیون و مانیتور بزرگ بهترین انتخابه، ولی حجمش بیشتره.\n"
+        "• بالاتر (1440p/4K): فقط وقتی ارزش داره که صفحه‌ات بزرگ و واقعاً 4K باشه؛ وگرنه بیشترش حجم هدررفته‌ست.\n"
+        "🐾 قانون ساده: کیفیت رو به اندازهٔ صفحه‌ای انتخاب کن که روش می‌بینی؛ بزرگ‌تر همیشه بهتر نیست!",
+    ),
+    (
+        "codecs",
+        "🎞️ آشنایی با انکودها و فرمت‌ها",
+        "🎞️ آشنایی با انکودها 🌿\n"
+        "• H.264 (AVC): سازگارترین؛ تقریباً روی همهٔ دستگاه‌ها و پلیرها بدون دردسر اجرا می‌شه.\n"
+        "• x265 (HEVC): حجم کمتر با کیفیت مشابه (گاهی تا نصف!)؛ ولی روی دستگاه‌های خیلی قدیمی ممکنه سنگین باشه.\n"
+        "• AV1: جدیدترین و کم‌حجم‌ترین؛ کیفیت عالی در حجم کم، اما روی بعضی گوشی‌ها و لپ‌تاپ‌های قدیمی کند یا هنگ اجرا می‌شه.\n"
+        "🐾 پیشنهاد یونا: اگه دستگاهت جدیده x265 یا AV1 بگیر و حجم کمتر دانلود کن؛ اگه قدیمیه H.264 مطمئن‌ترینه.",
+    ),
+    (
+        "subs",
+        "💬 راهنمای زیرنویس و صدا",
+        "💬 راهنمای زیرنویس و صدا 🌿\n"
+        "• HardSub (چسبیده): زیرنویس جزو خود فایله؛ همه‌جا نشون داده می‌شه ولی نمی‌تونی خاموشش کنی یا فونتش رو عوض کنی.\n"
+        "• SoftSub (جداگانه): می‌تونی روشن/خاموش کنی، فونت و اندازه رو تغییر بدی و حتی زیرنویس دلخواهت رو اضافه کنی.\n"
+        "• فارسی یا انگلیسی؟ اگه انگلیسی‌ات خوبه نسخهٔ اصلی لذت‌بخش‌تره؛ وگرنه زیرنویس فارسیِ خوب هم عالیه.\n"
+        "• دوبله یا صدای اصلی؟ دوبله برای بچه‌ها و خانواده راحت‌تره؛ صدای اصلی ژاپنی حس واقعی انیمه رو می‌ده.\n"
+        "🐾 من خودم SoftSub رو بیشتر دوست دارم؛ دستت بازتره 🌿",
+    ),
+    (
+        "types",
+        "📺 فصل‌ها و قسمت‌های ویژه",
+        "📺 فصل‌ها و قسمت‌های ویژه 🌿\n"
+        "• Season (فصل): ادامهٔ داستان؛ مثل فصل ۲ یک انیمه.\n"
+        "• Part (پارت/کور): یک فصل که به دو بخش تقسیم شده؛ پارت ۲ ادامهٔ مستقیم پارت ۱ئه.\n"
+        "• Movie (سینمایی): قسمت بلند سینماییِ جدا از سریال.\n"
+        "• OVA: قسمت‌های اضافه که مستقیم برای بازار خانگی ساخته شدن.\n"
+        "• ONA: قسمت‌هایی که اول آنلاین پخش شدن.\n"
+        "• Special: قسمت‌های ویژه و فرعی (مثل قسمت‌های خنده‌دار بین فصل‌ها).\n"
+        "🐾 توی پنل فصل همه مرتب چیده شدن؛ فقط کافیه نگاه کنی.",
+    ),
+    (
+        "names",
+        "🏷️ راهنمای نام‌گذاری فایل‌ها",
+        "🏷️ راهنمای نام‌گذاری فایل‌ها 🌿\n"
+        "• S01E05 یعنی فصل ۱ قسمت ۵ (Season 1, Episode 5).\n"
+        "• 1080p یعنی وضوح تصویر فایل.\n"
+        "• WEB-DL یعنی نسخه از سرویس آنلاین با کیفیت بالا دانلود شده.\n"
+        "• BluRay یعنی از دیسک بلوری برداشته شده؛ معمولاً بهترین کیفیت صدا و تصویر رو داره.\n"
+        "• Batch یعنی همهٔ قسمت‌ها توی یک فایل (پک کامل)؛ دانلودش راحت‌تره ولی حجمش بیشتره.\n"
+        "• [اسم گروه] اول اسم هم معمولاً اسم گروه منتشرکننده‌ست.\n"
+        "🐾 اینا رو که یاد بگیری، اسم‌های عجیب دیگه ترسناک نیستن.",
+    ),
+    (
+        "players",
+        "📱 پخش در دستگاه‌ها و پلیرها",
+        "📱 پخش انیمه روی دستگاه تو 🌿\n"
+        "• بهترین پلیرها: VLC (همه‌کاره و رایگان)، MX Player (موبایل)، mpv و PotPlayer (ویندوز).\n"
+        "• فایل AV1 یا x265 اجرا نمی‌شه؟ اون نسخه رو با H.264 بگیر، یا پلیرت رو آپدیت کن.\n"
+        "• صدا می‌آد تصویر هنگه؟ احتمالاً پردازندهٔ دستگاه ضعیفه؛ نسخهٔ سبک‌تر (720p/H.264) رو امتحان کن.\n"
+        "• زیرنویس نشون داده نمی‌شه؟ توی تنظیمات پلیر SoftSub رو فعال کن.\n"
+        "🐾 VLC تقریباً همه‌چیز رو پخش می‌کنه؛ اولین انتخاب من همینه 🌿",
+    ),
+    (
+        "terms",
+        "📚 اصطلاحات دنیای انیمه",
+        "📚 اصطلاحات دنیای انیمه 🌿\n"
+        "• Sequel: ادامهٔ مستقیم اثر قبلی (مثلاً فصل ۲).\n"
+        "• Prequel: پیش‌درآمد؛ داستانِ قبل از اثر اصلی رو تعریف می‌کنه.\n"
+        "• Reboot: شروع تازهٔ مجموعه از صفر، معمولاً با طراحی و داستان نو.\n"
+        "• Remake: بازسازی نسخهٔ قدیمی با کیفیت و امکانات جدید.\n"
+        "• Spin-off: داستان فرعی دربارهٔ یک شخصیت یا دنیای دیگه از همون مجموعه.\n"
+        "• Crossover: حضور شخصیت‌های دو مجموعهٔ مختلف کنار هم!\n"
+        "🐾 این کلمه‌ها رو که بلد باشی، اسم انیمه‌ها دیگه پیچیده نیست.",
+    ),
+    (
+        "sizes",
+        "⚖️ چرا حجم نسخه‌ها متفاوته؟",
+        "⚖️ چرا حجم نسخه‌ها متفاوته؟ 🌿\n"
+        "دو فایل 1080p لزوماً هم‌حجم نیستن! حجم به اینا بستگی داره:\n"
+        "• انکود: AV1 و x265 با حجم خیلی کمتر، همون کیفیت رو می‌دن.\n"
+        "• صحنه و حرکت: سکانس‌های پرجنب‌وجوش و پرجزئیات حجم بیشتری می‌خوان.\n"
+        "• کیفیت صدا و تعداد ترک‌های صوتی/زیرنویس هم حجم رو بالا می‌بره.\n"
+        "• مدت قسمت‌ها هم مشخصه؛ قسمت بلندتر سنگین‌تره.\n"
+        "🐾 پس حجم کمتر همیشه یعنی کیفیت بدتر نیست؛ انکود خوب یعنی همون کیفیت، حجم کمتر.",
+    ),
+    (
+        "audio",
+        "🔊 راهنمای کیفیت صدا",
+        "🔊 راهنمای کیفیت صدا 🌿\n"
+        "• AAC: رایج‌ترینِ مدرن؛ روی همهٔ دستگاه‌ها خوب اجرا می‌شه و کیفیتش برای بیشتر کارا کافیه.\n"
+        "• Opus: توی حجم کم صدای خیلی خوبی می‌ده؛ جدید و کارآمد.\n"
+        "• AC3 (Dolby Digital): صدای چندکاناله برای سیستم‌های خانگی و تلویزیون.\n"
+        "• FLAC: بدون افت کیفیت؛ بهترین صدا ولی حجیم‌ترین گزینه.\n"
+        "🐾 برای موبایل و هدفون معمولی AAC یا Opus کاملاً کافیه؛ FLAC وقتی می‌ارزه که سیستم صوتی خوب داشته باشی.",
+    ),
+    (
+        "sources",
+        "💿 WEB-DL، WEBRip و Blu-ray",
+        "💿 WEB-DL، WEBRip و Blu-ray 🌿\n"
+        "• Blu-ray: از دیسک بلوری؛ معمولاً بالاترین کیفیت تصویر و صدا رو داره و برای آرشیو بهترینه.\n"
+        "• WEB-DL: از سرویس‌های آنلاین گرفته شده؛ کیفیت بالا و تمیز.\n"
+        "• WEBRip: نسخهٔ ضبط‌شده از پخش آنلاین؛ ممکنه کیفیتش کمی پایین‌تر باشه ولی سریع‌تر منتشر می‌شه.\n"
+        "🐾 ترتیب ساده: Blu-ray ← WEB-DL ← WEBRip؛ برای تماشای معمولی WEB-DL عالیه.",
+    ),
+    (
+        "panel",
+        "🌿 راهنمای پنل یونا",
+        "🌿 راهنمای پنل یونا 🐾\n"
+        "• «📺 انیمه‌های این فصل»: انیمه‌های درحال پخشِ هر روز هفته + خبرم کنی برای قسمت جدید.\n"
+        "• «👨‍👩‍👧 خانوادگی»: انیمه‌هایی که با خیال راحت می‌تونی با خانواده ببینی.\n"
+        "• «🎲 یه انیمه انتخاب کن»: شانسی یه فصل اول خوب برات میاره؛ وقتی نمی‌دونی چی ببینی معجزه‌ست!\n"
+        "• «⭐» کنار هر اثر یعنی علاقه‌مندی؛ نگهش می‌دارم تا بعداً راحت پیداش کنی.\n"
+        "• انیمه‌ای نیست؟ از «📥 درخواست انیمه» بگو تا بررسیش کنیم. سؤالی داری؟ پشتیبانی اینجاست 🌿",
+    ),
+    (
+        "broken",
+        "🔴 اگه فایلی خراب بود چیکار کنم؟",
+        "🔴 اگه فایلی خراب بود چیکار کنم؟ 🐾\n"
+        "• اول مطمئن شو دانلود کامل شده؛ گاهی دانلود ناقصه و فایل خراب به نظر می‌رسه.\n"
+        "• با یه پلیر دیگه هم امتحان کن (مثلاً VLC)؛ شاید مشکل از پخش‌کننده‌ست نه فایل.\n"
+        "• اگه باز هم خراب بود، روی دکمهٔ «🔴 گزارش خرابی فایل‌ها» زیر پیام تحویل بزن و مشکل رو بنویس.\n"
+        "• ما گزارش‌ها رو می‌بینیم و درستش می‌کنیم؛ نترس، فقط بگو 🌿",
+    ),
+]
 
 # فاز ب۴: سؤالات پرتکرار صفحه‌ی پشتیبانی (خودیاری قبل از تیکت — طراحی ۴.۴)
 SUPPORT_FAQ = (
@@ -94,6 +216,44 @@ _PANEL_PHOTO_PATH = os.path.join(
     _PROJECT_ROOT, "assets", "images", "yuna", "yuna_panel_wide_banner.jpg"
 )
 _AVATAR_PATH = _PANEL_PHOTO_PATH
+# ۲.۰.۵: هر بار پنل تازه باز می‌شود یکی از این سه بنر افقی رندوم می‌آید
+_PANEL_PHOTO_DIR = os.path.join(_PROJECT_ROOT, "assets", "images", "yuna")
+_PANEL_PHOTOS = [
+    _PANEL_PHOTO_PATH,
+    os.path.join(_PANEL_PHOTO_DIR, "yuna_panel_wide_banner_2.jpg"),
+    os.path.join(_PANEL_PHOTO_DIR, "yuna_panel_wide_banner_3.jpg"),
+]
+# ۲.۰.۵: بنر فصلی صفحهٔ «انیمه‌های این فصل» (بهار/تابستان/پاییز/زمستان)
+_SEASON_PHOTOS = {
+    key: os.path.join(_PANEL_PHOTO_DIR, f"yuna_season_{key}.jpg")
+    for key in ("spring", "summer", "autumn", "winter")
+}
+
+
+def _current_season_key() -> str:
+    """کلید فصل جاری سال بر اساس تاریخ تهران (برای بنر فصلی پنل)."""
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        now = datetime.now(ZoneInfo("Asia/Tehran"))
+    except Exception:  # noqa: BLE001
+        from datetime import datetime
+
+        now = datetime.now()
+    md = (now.month, now.day)
+    if (3, 21) <= md < (6, 21):
+        return "spring"
+    if (6, 21) <= md < (9, 21):
+        return "summer"
+    if (9, 21) <= md < (12, 21):
+        return "autumn"
+    return "winter"
+
+
+def _season_banner_path() -> Optional[str]:
+    path = _SEASON_PHOTOS.get(_current_season_key())
+    return path if path and os.path.isfile(path) else None
 
 _TRIGGER_WORDS = {"یونا", "yuna"}
 _TRIGGER_STRIP_CHARS = " .!؟?،؛:\"'«»()[]{}"
@@ -276,7 +436,8 @@ def history_keyboard(
         rows.append(
             [
                 ib(
-                    f"🎬 {_short_title(row)}",
+                    # ۲.۰.۵: اسم کامل بالای دکمه در متن هست؛ روی دکمه کوتاه
+                    f"🎬 {_short_title(row, 22)}",
                     callback_data=f"yuna:hist_open:{idx}",
                     style="primary",
                 ),
@@ -302,7 +463,8 @@ def favorites_keyboard(
         rows.append(
             [
                 ib(
-                    f"🎬 {_short_title(row)}",
+                    # ۲.۰.۵: اسم کامل بالای دکمه در متن هست؛ روی دکمه کوتاه
+                    f"🎬 {_short_title(row, 22)}",
                     callback_data=f"yuna:fav_open:{idx}",
                     style="primary",
                 ),
@@ -553,11 +715,37 @@ def support_faq_text(
 
 
 def tips_text(context: ContextTypes.DEFAULT_TYPE) -> str:
-    """صفحه‌ی «بدونید خوبه»: آغاز چرخان یونا + بدنه‌ی راهنما به صدای یونا."""
+    """صفحهٔ فهرست «بدونید خوبه»: آغاز چرخان یونا + دعوت به انتخاب موضوع."""
     lead = pick_text("guide_open", context)
-    if lead:
-        return _fit(f"{lead}\n\n{GUIDE_BODY}")
-    return _fit(GUIDE_BODY)
+    intro = "💡 یه موضوع انتخاب کن تا ساده و خودمونی توضیحش بدم 🌿"
+    return _fit(f"{lead}\n\n{intro}") if lead else _fit(intro)
+
+
+def tips_keyboard() -> InlineKeyboardMarkup:
+    """فهرست موضوع‌های «بدونید خوبه» — هر دکمه یک راهنمای کوتاه."""
+    rows = [
+        [ib(label, callback_data=f"yuna:tip:{key}", style="primary")]
+        for key, label, _body in GUIDE_TOPICS
+    ]
+    rows += _back_rows()
+    return InlineKeyboardMarkup(rows)
+
+
+def tip_topic_text(key: str) -> str:
+    """متن یک موضوع از «بدونید خوبه» (یا فهرست اگر کلید نامعتبر بود)."""
+    for topic_key, _label, body in GUIDE_TOPICS:
+        if topic_key == key:
+            return _fit(body)
+    return tips_text(None)
+
+
+def tip_topic_keyboard() -> InlineKeyboardMarkup:
+    """بازگشت از صفحهٔ موضوع به فهرست «بدونید خوبه» + خانه/بستن."""
+    rows = [
+        [ib("💡 بدونید خوبه", callback_data="yuna:tips", style="primary")]
+    ]
+    rows += _back_rows()
+    return InlineKeyboardMarkup(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -601,9 +789,12 @@ async def _show(
             logger.info("ویرایش پیام پنل یونا ممکن نشد: %s", err)
 
     sent = None
-    if not msg_ref and os.path.isfile(_AVATAR_PATH):
+    # ۲.۰.۵: بنر پنل از بین عکس‌های موجود رندوم انتخاب می‌شود
+    _photo_choices = [p for p in _PANEL_PHOTOS if os.path.isfile(p)]
+    _banner_path = random.choice(_photo_choices) if _photo_choices else None
+    if not msg_ref and _banner_path:
         try:
-            with open(_AVATAR_PATH, "rb") as photo_file:
+            with open(_banner_path, "rb") as photo_file:
                 sent = await context.bot.send_photo(
                     chat_id=chat_id,
                     photo=photo_file,
@@ -624,6 +815,58 @@ async def _show(
     state["is_photo"] = bool(getattr(sent, "photo", None))
     _set_state(context, state)
     return True
+
+
+async def _show_with_banner(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    text: str,
+    markup: Optional[InlineKeyboardMarkup],
+    photo_path: Optional[str],
+) -> bool:
+    """۲.۰.۵: مثل `_show` ولی عکس پیام پنل با بنر داده‌شده عوض می‌شود
+    (برای صفحهٔ فصلی «انیمه‌های این فصل»). اگر ویرایش مدیا ممکن نبود،
+    رفتار عادی `_show` (ویرایش کپشن/ارسال تازه) ادامه پیدا می‌کند."""
+    if not photo_path or not os.path.isfile(photo_path):
+        return await _show(update, context, text, markup)
+    state = _state(context)
+    msg_ref = state.get("msg")
+    if msg_ref and state.get("is_photo"):
+        chat_id, message_id = msg_ref
+        try:
+            with open(photo_path, "rb") as photo_file:
+                await context.bot.edit_message_media(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    media=InputMediaPhoto(
+                        media=photo_file, caption=_fit(text)
+                    ),
+                    reply_markup=markup,
+                )
+            return True
+        except TelegramError as err:
+            logger.info("تعویض بنر پیام پنل یونا ممکن نشد: %s", err)
+    if not msg_ref:
+        chat = update.effective_chat
+        query = update.callback_query
+        if chat is None and query is not None and query.message is not None:
+            chat = query.message.chat
+        if chat is not None:
+            try:
+                with open(photo_path, "rb") as photo_file:
+                    sent = await context.bot.send_photo(
+                        chat_id=chat.id,
+                        photo=photo_file,
+                        caption=_fit(text),
+                        reply_markup=markup,
+                    )
+                state["msg"] = (chat.id, sent.message_id)
+                state["is_photo"] = True
+                _set_state(context, state)
+                return True
+            except TelegramError as err:
+                logger.info("ارسال بنر پنل یونا ناموفق بود: %s", err)
+    return await _show(update, context, text, markup)
 
 
 async def open_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1188,10 +1431,10 @@ async def _render_family(update: Update, context, page: int = 0) -> None:
     # ۲.۰.۳: لیست بر اساس «نام انیمه» است (نه هر فصل جدا) و کلیک روی
     # انیمه فقط فصل ۱ را می‌فرستد — یا اگر فقط فیلم دارد، همان فیلم را.
     total = db.count_family_animes()
-    total_pages = max(1, (total + SEASON_PAGE_SIZE - 1) // SEASON_PAGE_SIZE)
+    total_pages = max(1, (total + FAMILY_PAGE_SIZE - 1) // FAMILY_PAGE_SIZE)
     page = min(max(0, page), total_pages - 1)
     rows = db.list_family_animes(
-        limit=SEASON_PAGE_SIZE, offset=page * SEASON_PAGE_SIZE
+        limit=FAMILY_PAGE_SIZE, offset=page * FAMILY_PAGE_SIZE
     )
     lines = [
         "👨‍👩‍👧 انیمه‌های خانوادگی",
@@ -1205,7 +1448,7 @@ async def _render_family(update: Update, context, page: int = 0) -> None:
             or "👨‍👩‍👧 فعلاً انیمهٔ خانوادگی‌ای ثبت نشده 🌿"
         )
     else:
-        base = page * SEASON_PAGE_SIZE
+        base = page * FAMILY_PAGE_SIZE
         for offset, row in enumerate(rows):
             lines.append(
                 f"{base + offset + 1}. "
@@ -2458,10 +2701,18 @@ async def handle_yuna_callback(
         )
         return
 
-    # --- بدونید خوبه: راهنمای انتخاب کیفیت و انکود ---
+    # --- بدونید خوبه: فهرست راهنماها + صفحهٔ هر موضوع (۲.۰.۵) ---
     if data == "yuna:tips":
         await query.answer()
-        await _show(update, context, tips_text(context), back_keyboard())
+        await _show(update, context, tips_text(context), tips_keyboard())
+        return
+
+    if data.startswith("yuna:tip:"):
+        await query.answer()
+        topic_key = data.split(":", 2)[2] if data.count(":") >= 2 else ""
+        await _show(
+            update, context, tip_topic_text(topic_key), tip_topic_keyboard()
+        )
         return
 
     # --- غافلگیری: فقط پیشنهاد (ارسال با دکمه‌ی «بفرستش» است) ---
@@ -2516,12 +2767,14 @@ async def handle_yuna_callback(
     # --- انیمه‌های این فصل (فاز ۳: روزهای پخش) ---
     if data == "yuna:season":
         await query.answer()
-        await _show(
+        # ۲.۰.۵: بنر این صفحه با فصل جاری سال عوض می‌شود
+        await _show_with_banner(
             update,
             context,
             pick_text("season_days_hint", context)
             or "📺 یه روز رو انتخاب کن تا انیمه‌های اون روز رو نشونت بدم 🌿",
             season_days_keyboard(),
+            _season_banner_path(),
         )
         return
 
@@ -2653,7 +2906,7 @@ async def handle_yuna_callback(
             fam_page, fam_idx = 0, 0
         await query.answer()
         fam_rows = db.list_family_animes(
-            limit=SEASON_PAGE_SIZE, offset=fam_page * SEASON_PAGE_SIZE
+            limit=FAMILY_PAGE_SIZE, offset=fam_page * FAMILY_PAGE_SIZE
         )
         entry = fam_rows[fam_idx] if 0 <= fam_idx < len(fam_rows) else None
         if not entry:

@@ -18,6 +18,7 @@ from ...constants import (
     MANAGE_EDIT,
     MANAGE_EPISODES,
     MANAGE_EXTRA_TEXT,
+    MANAGE_GROUP_PHOTO,
     MANAGE_GROUPS,
     MANAGE_LIST,
     MANAGE_QUALITIES,
@@ -549,6 +550,20 @@ async def _dispatch_management(
             return MANAGE_QUALITIES
         await show_episode_list(chat_id, context)
         return MANAGE_EPISODES
+
+    # ۲.۰.۵: آغاز افزودن/تعویض عکس پنل لینک فصل کل انیمه (از سطح ۲)
+    if data == "mg_group_photo":
+        manage["group_photo_wait"] = True
+        context.user_data["manage"] = manage
+        await query.answer()
+        if query.message is not None:
+            await query.message.reply_text(
+                "🖼️ عکس پنل فصل این انیمه را بفرست (به‌صورت عکس) تا روی "
+                "پنل لینک فصلِ همهٔ فصل‌ها و فیلم‌هایش بیاید.\n"
+                "یا لینک/آیدی پیام عکس در کانال را بنویس.\n"
+                "برای حذف عکس فعلی «حذف» و برای لغو «لغو» را بفرست."
+            )
+        return MANAGE_GROUP_PHOTO
 
     # ۲.۰.۳: تاگل «خانوادگی» کل انیمه از سطح ۲ (همهٔ فصل/پارت/فیلم)
     if data == "mg_family_anime":

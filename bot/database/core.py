@@ -244,6 +244,17 @@ class CoreMixin:
                 CREATE INDEX IF NOT EXISTS idx_group_links_key
                     ON group_links(anime_name, season_num, part_num);
 
+                -- ۲.۰.۵: عکس اختصاصی پنل لینک فصل برای کل انیمه
+                -- (به‌ازای نام واقعی؛ در نبودش بنر پیش‌فرض یونا می‌آید).
+                -- عکس کانالی (chat+msg) بر file_id اولویت دارد (الگوی R33).
+                CREATE TABLE IF NOT EXISTS group_panel_photos (
+                    anime_name TEXT PRIMARY KEY,
+                    photo_file_id TEXT,
+                    photo_chat_id INTEGER,
+                    photo_msg_id INTEGER,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
                 -- فاز ۲: پک‌های پست ویژه کانال برای پیام گاه‌به‌گاه یونا
                 CREATE TABLE IF NOT EXISTS featured_packs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -360,6 +360,67 @@ def render_episodes(
 # ---------------------------------------------------------------------------
 # نمایش پنل
 # ---------------------------------------------------------------------------
+def _group_panel_photo_row(anime_name: Optional[str]) -> Optional[Dict[str, Any]]:
+    """ردیف عکس سفارشی پنل فصل انیمه (۲.۰.۵) یا None."""
+    if not anime_name:
+        return None
+    try:
+        return db.get_group_panel_photo(anime_name)
+    except Exception:  # noqa: BLE001 — عکس نباید پنل را بشکند
+        return None
+
+
+async def _send_panel_photo(bot, message, text, markup, anime_name):
+    """۲.۰.۵: ارسال اولیهٔ پیام پنل با عکس سفارشی انیمه ← بنر یونا.
+
+    خروجی پیام ارسال‌شده یا None (فراخواننده فالبک متن می‌زند)."""
+    caption = _fit_caption(text)
+    row = _group_panel_photo_row(anime_name)
+    if row:
+        if row.get("photo_chat_id") not in (None, "") and row.get("photo_msg_id"):
+            try:
+                return await bot.copy_message(
+                    chat_id=message.chat_id,
+                    from_chat_id=int(row["photo_chat_id"]),
+                    message_id=int(row["photo_msg_id"]),
+                    caption=caption,
+                    reply_markup=markup,
+                )
+            except (TelegramError, TypeError, ValueError) as err:
+                logger.info("کپی عکس سفارشی پنل لینک فصل ناموفق بود: %s", err)
+        if row.get("photo_file_id"):
+            try:
+                return await message.reply_photo(
+                    photo=row["photo_file_id"],
+                    caption=caption,
+                    reply_markup=markup,
+                )
+            except TelegramError as err:
+                logger.info("ارسال عکس سفارشی پنل لینک فصل ناموفق بود: %s", err)
+    if os.path.isfile(SEASON_PANEL_PHOTO_PATH):
+        try:
+            with open(SEASON_PANEL_PHOTO_PATH, "rb") as photo_file:
+                return await message.reply_photo(
+                    photo=photo_file,
+                    caption=caption,
+                    reply_markup=markup,
+                )
+        except TelegramError as err:
+            logger.info("ارسال عکس پنل لینک فصل ناموفق بود: %s", err)
+    return None
+
+
+def _panel_state_anime_name(context) -> Optional[str]:
+    """نام انیمهٔ پنل جاری از روی کد اشتراک در state (برای عکس سفارشی)."""
+    try:
+        state = _panel_state(context)
+        code = state.get("code") or ""
+        group = db.get_group_link(code) if code else None
+        return group.get("anime_name") if group else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 async def _show(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -393,18 +454,10 @@ async def _show(
 
     message = update.effective_message
     if message:
-        sent = None
-        if os.path.isfile(SEASON_PANEL_PHOTO_PATH):
-            try:
-                with open(SEASON_PANEL_PHOTO_PATH, "rb") as photo_file:
-                    sent = await message.reply_photo(
-                        photo=photo_file,
-                        caption=_fit_caption(text),
-                        reply_markup=markup,
-                    )
-            except TelegramError as err:
-                logger.info("ارسال عکس پنل لینک فصل ناموفق بود: %s", err)
-                sent = None
+        # ۲.۰.۵: عکس سفارشی همین انیمه (اگر ثبت شده) به‌جای بنر یونا
+        sent = await _send_panel_photo(
+            context.bot, message, text, markup, _panel_state_anime_name(context)
+        )
         if sent is None:
             sent = await message.reply_text(text, reply_markup=markup)
         if sent is not None:
@@ -513,19 +566,11 @@ async def deliver_group_panel(
         "is_photo": False,
     }
     # عکس افقی اختصاصی پنل لینک فصل روی همین پیام است (کپشن = متن پنل)؛
+    # ۲.۰.۵: عکس سفارشی این انیمه (اگر مالک ثبت کرده) به‌جای بنر یونا؛
     # نبود فایل/خطای ارسال ⇒ فالبک متن مثل قبل.
-    panel_msg = None
-    if os.path.isfile(SEASON_PANEL_PHOTO_PATH):
-        try:
-            with open(SEASON_PANEL_PHOTO_PATH, "rb") as photo_file:
-                panel_msg = await message.reply_photo(
-                    photo=photo_file,
-                    caption=_fit_caption(text),
-                    reply_markup=markup,
-                )
-        except TelegramError as err:
-            logger.info("ارسال عکس پنل لینک فصل ناموفق بود: %s", err)
-            panel_msg = None
+    panel_msg = await _send_panel_photo(
+        context.bot, message, text, markup, group.get("anime_name")
+    )
     if panel_msg is None:
         panel_msg = await message.reply_text(text, reply_markup=markup)
     if panel_msg is not None:
@@ -837,9 +882,17 @@ async def send_episode_files(
                     break
 
         if sent_count > before:
+            # ۲.۰.۵: در حالت تکی (panel_episode) فوتر تحویل باید همان
+            # قسمتِ ارسالی را نشان دهد، نه کل بازهٔ لینک (مثلاً 1-6).
+            display_upload = upload_data
+            if panel_episode is not None:
+                display_upload = {
+                    **upload_data,
+                    "episode_range": str(panel_episode),
+                }
             delivered.append(
                 {
-                    "upload": upload_data,
+                    "upload": display_upload,
                     "count": sent_count - before,
                     "session_id": session_id,
                 }

@@ -4,6 +4,7 @@ import logging
 import sqlite3
 import uuid
 from collections import Counter
+from typing import Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes, ConversationHandler
@@ -14,6 +15,7 @@ from ...constants import (
     MANAGE_DETAIL,
     MANAGE_EDIT,
     MANAGE_EPISODES,
+    MANAGE_GROUP_PHOTO,
     MANAGE_GROUPS,
     MANAGE_LIST,
     MANAGE_QUALITIES,
@@ -34,6 +36,7 @@ from ...utils import (
     build_download_link,
     fmt_tehran,
     get_database_name,
+    get_default_channel_chat_id,
     go_to_main_menu,
     normalize_optional_text,
     parse_range,
@@ -43,6 +46,7 @@ from ...utils import (
     validate_channel_input,
     validate_episode_input,
 )
+# ۲.۰.۵: parse_photo_ref از .summary درون هندلر ایمپورت می‌شود (چرخهٔ ایمپورت)
 
 from .common import _group_label, _manage
 
@@ -130,6 +134,31 @@ async def show_group_list(
 
         text = title + "\n".join(lines)
 
+    # ۲.۰.۵: دکمهٔ «عکس پنل فصل» کل انیمه — بالای دکمهٔ خانوادگی.
+    # عکسِ ست‌شده روی پنل لینک فصلِ همهٔ فصل‌ها/فیلم‌های انیمه می‌آید.
+    try:
+        _photo_names = {
+            group.get("anime_name")
+            for group in groups
+            if group.get("anime_name")
+        } or ({display} if display else set())
+        photo_on = any(
+            db.get_group_panel_photo(name) for name in _photo_names
+        )
+    except Exception:  # noqa: BLE001 — پرچم نباید صفحه را بشکند
+        photo_on = False
+    keyboard.append(
+        [
+            ib(
+                "🖼️ عکس پنل فصل دارد ✅ — عوض کن"
+                if photo_on
+                else "🖼️ عکس پنل فصل — اضافه کن",
+                callback_data="mg_group_photo",
+                style="primary",
+            )
+        ]
+    )
+
     # ۲.۰.۳: دکمهٔ «خانوادگی» کل انیمه — بالای «📛 فهرست اسم‌ها»، سبز.
     # زدن آن همهٔ فصل‌ها/پارت‌ها/فیلم‌های انیمه را یک‌جا علامت می‌زند.
     try:
@@ -177,3 +206,168 @@ async def show_group_list(
     new_id = await safe_edit_or_send(context, chat_id, text, markup, msg_id)
     manage["list_message_id"] = new_id
     context.user_data["manage"] = manage
+
+
+# ---------------------------------------------------------------------------
+# ۲.۰.۵: عکس اختصاصی پنل لینک فصل (کل انیمه) — الگوی عکس خلاصه (R33)
+# ---------------------------------------------------------------------------
+def _group_photo_names(manage) -> list:
+    """نام‌های واقعی اعضای همین انیمه در سطح ۲ (برای ثبت عکس روی همه)."""
+    names = {
+        group.get("anime_name")
+        for group in (manage.get("l2") or [])
+        if group.get("anime_name")
+    }
+    if not names and manage.get("name"):
+        names = {manage["name"]}
+    return sorted(names)
+
+
+def _usable_group_photo_id(photo) -> Optional[str]:
+    """امن‌ترین سایز عکس آپلودشده (همان قاعدهٔ R32 عکس خلاصه)."""
+    if not photo:
+        return None
+    sizes = [
+        item
+        for item in photo
+        if isinstance(getattr(item, "file_id", None), str) and item.file_id
+    ]
+    if not sizes:
+        return None
+    return sizes[-1].file_id
+
+
+@admin_only
+async def handle_group_photo(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> int:
+    """گیرندهٔ عکس پنل فصل (state انتظار عکس) — عکس مستقیم آپلودشده."""
+    manage = _manage(context)
+    message = update.message
+    chat_id = message.chat_id
+
+    if not message.photo:
+        await message.reply_text("❌ پیام عکس نبود؛ دوباره تلاش کن.")
+        return MANAGE_GROUP_PHOTO
+
+    file_id = _usable_group_photo_id(message.photo)
+    if not file_id:
+        await message.reply_text(
+            "❌ این عکس قابل استفاده نیست؛ آن را دوباره (به صورت عکس، "
+            "نه فایل) بفرست."
+        )
+        return MANAGE_GROUP_PHOTO
+
+    names = _group_photo_names(manage)
+    if not names:
+        await message.reply_text("❌ ابتدا یک انیمه را انتخاب کن.")
+        await show_group_list(chat_id, context)
+        return MANAGE_GROUPS
+
+    for name in names:
+        db.set_group_panel_photo(name, photo_file_id=file_id)
+    manage.pop("group_photo_wait", None)
+    context.user_data["manage"] = manage
+    await message.reply_text(
+        "✅ عکس پنل فصل این انیمه ذخیره شد؛ از حالا روی پنل لینک فصلِ "
+        "همهٔ فصل‌ها و فیلم‌هایش همین عکس می‌آید."
+    )
+    await show_group_list(chat_id, context)
+    return MANAGE_GROUPS
+
+
+@admin_only
+async def handle_group_photo_text(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> int:
+    """گیرندهٔ متن در انتظار عکس پنل فصل: لغو/حذف یا آیدی/لینک عکس کانال."""
+    from telegram.error import TelegramError
+
+    from .summary import parse_photo_ref  # ۲.۰.۵: الگوی آیدی عکس خلاصه (R33)
+
+    manage = _manage(context)
+    message = update.message
+    chat_id = message.chat_id
+    text = (message.text or "").strip()
+    names = _group_photo_names(manage)
+
+    if text == "لغو":
+        manage.pop("group_photo_wait", None)
+        context.user_data["manage"] = manage
+        await message.reply_text("لغو شد.")
+        await show_group_list(chat_id, context)
+        return MANAGE_GROUPS
+
+    if text == "حذف":
+        for name in names:
+            db.delete_group_panel_photo(name)
+        manage.pop("group_photo_wait", None)
+        context.user_data["manage"] = manage
+        await message.reply_text(
+            "🗑️ عکس پنل فصل این انیمه حذف شد؛ برگشتیم به بنر یونا."
+        )
+        await show_group_list(chat_id, context)
+        return MANAGE_GROUPS
+
+    if not names:
+        await message.reply_text("❌ ابتدا یک انیمه را انتخاب کن.")
+        await show_group_list(chat_id, context)
+        return MANAGE_GROUPS
+
+    default_chat = (
+        manage.get("photo_chat")
+        or config.SUMMARY_PHOTO_CHAT
+        or get_default_channel_chat_id()
+    )
+    ref = parse_photo_ref(text, default_chat)
+    if ref is None:
+        await message.reply_text(
+            "❌ عکس را به‌صورت عکس بفرست، یا لینک/آیدی پیام عکس در کانال "
+            "را بنویس؛ برای حذف «حذف» و برای لغو «لغو» را بفرست."
+        )
+        return MANAGE_GROUP_PHOTO
+
+    photo_chat, photo_msg = ref
+    if photo_chat is None:
+        await message.reply_text(Msg.SUMMARY_PHOTO_CHANNEL_MISSING)
+        return MANAGE_GROUP_PHOTO
+
+    if isinstance(photo_chat, str):
+        try:
+            resolved = await context.bot.get_chat(photo_chat)
+        except TelegramError as err:
+            logger.warning("کانال عکس %s شناسایی نشد: %s", photo_chat, err)
+            await message.reply_text(Msg.CHANNEL_CHECK_FAILED)
+            return MANAGE_GROUP_PHOTO
+        photo_chat = resolved.id
+
+    try:
+        await context.bot.copy_message(
+            chat_id=chat_id,
+            from_chat_id=photo_chat,
+            message_id=photo_msg,
+        )
+    except TelegramError as err:
+        logger.warning(
+            "کپی آزمایشی عکس پنل فصل %s/%s ناموفق: %s", photo_chat, photo_msg, err
+        )
+        await message.reply_text(
+            "❌ این پیام قابل کپی نیست (عکس نیست یا ربات دسترسی ندارد).‌\n"
+            "آیدی یا لینک دیگری بفرست."
+        )
+        return MANAGE_GROUP_PHOTO
+
+    for name in names:
+        db.set_group_panel_photo(
+            name,
+            photo_file_id=None,
+            photo_chat_id=int(photo_chat),
+            photo_msg_id=int(photo_msg),
+        )
+    manage.pop("group_photo_wait", None)
+    context.user_data["manage"] = manage
+    await message.reply_text(Msg.SUMMARY_PHOTO_SET)
+    await show_group_list(chat_id, context)
+    return MANAGE_GROUPS

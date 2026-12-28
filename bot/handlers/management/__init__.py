@@ -54,11 +54,14 @@ from .summary import (
     handle_summary_photo_id,
     handle_summary_text,
 )
+from .groups import handle_group_photo, handle_group_photo_text
 
 __all__ = [
     "cancel_management",
     "handle_edit_input",
     "handle_extra_text",
+    "handle_group_photo",
+    "handle_group_photo_text",
     "handle_management_callback",
     "handle_search_input",
     "handle_summary_photo",
