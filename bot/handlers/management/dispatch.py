@@ -69,7 +69,8 @@ from .extras import (
     show_extras_panel,
     start_extras_add,
 )
-from .groups import _group_photo_names, show_group_list, show_group_photo_screen
+from .groups import (_group_photo_names, send_group_photo_preview,
+                       show_group_list, show_group_photo_screen)
 from .list_l1 import show_link_list
 from .more import more_group, more_state, show_more_settings
 from .qualities import show_quality_list
@@ -570,6 +571,14 @@ async def _dispatch_management(
             ),
         )
         return MANAGE_GROUP_PHOTO
+
+    if data == "mg_group_photo_preview":
+        sent = await send_group_photo_preview(chat_id, context)
+        if sent:
+            await query.answer("🖼️ پیش‌نمایش عکس فرستاده شد")
+        else:
+            await query.answer("❌ پیش‌نمایش عکس ممکن نبود", show_alert=True)
+        return MANAGE_GROUPS
 
     if data == "mg_group_photo_del":
         for _name in _group_photo_names(manage):

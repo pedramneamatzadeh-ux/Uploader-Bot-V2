@@ -134,49 +134,36 @@ async def show_group_list(
 
         text = title + "\n".join(lines)
 
-    # ۲.۰.۵: دکمهٔ «عکس پنل فصل» کل انیمه — بالای دکمهٔ خانوادگی.
-    # عکسِ ست‌شده روی پنل لینک فصلِ همهٔ فصل‌ها/فیلم‌های انیمه می‌آید.
+    # روی ۲.۰.۸ (بدون تغییر شماره نسخه، درخواست مالک): دکمهٔ «عکس پنل» و
+    # «خانوادگی» با متن کوتاه کنار هم در یک ردیف‌اند؛ وضعیت هرکدام با ❌/✅
+    # کنار اسم معلوم است (خانوادگی با ضربدر، با یک کلیک تیک‌دار می‌شود).
     try:
-        _photo_names = {
+        _toggle_names = {
             group.get("anime_name")
             for group in groups
             if group.get("anime_name")
         } or ({display} if display else set())
         photo_on = any(
-            db.get_group_panel_photo(name) for name in _photo_names
+            db.get_group_panel_photo(name) for name in _toggle_names
         )
     except Exception:  # noqa: BLE001 — پرچم نباید صفحه را بشکند
         photo_on = False
-    keyboard.append(
-        [
-            ib(
-                "🖼️ عکس پنل فصل دارد ✅"
-                if photo_on
-                else "🖼️ عکس پنل فصل ندارد",
-                callback_data="mg_group_photo",
-                style="success",  # ۲.۰.۶: درخواست مالک — سبز
-            )
-        ]
-    )
-
-    # ۲.۰.۳: دکمهٔ «خانوادگی» کل انیمه — بالای «📛 فهرست اسم‌ها»، سبز.
-    # زدن آن همهٔ فصل‌ها/پارت‌ها/فیلم‌های انیمه را یک‌جا علامت می‌زند.
     try:
-        family_names = {
-            group.get("anime_name") for group in groups if group.get("anime_name")
-        } or ({display} if display else set())
-        family_on = any(db.anime_is_family(name) for name in family_names)
+        family_on = any(db.anime_is_family(name) for name in _toggle_names)
     except Exception:  # noqa: BLE001 — پرچم نباید صفحه را بشکند
         family_on = False
     keyboard.append(
         [
             ib(
-                "👨‍👩‍👧 خانوادگی است ✅ — بردار"
-                if family_on
-                else "👨‍👩‍👧 خانوادگی نیست — علامت بزن",
+                f"🖼️ عکس پنل {'✅' if photo_on else '❌'}",
+                callback_data="mg_group_photo",
+                style="success",  # سبز (درخواست مالک)
+            ),
+            ib(
+                f"👨‍👩‍👧 خانوادگی {'✅' if family_on else '❌'}",
                 callback_data="mg_family_anime",
                 style="success",
-            )
+            ),
         ]
     )
 
@@ -212,23 +199,89 @@ async def show_group_list(
 # ۲.۰.۵: عکس اختصاصی پنل لینک فصل (کل انیمه) — الگوی عکس خلاصه (R33)
 # ۲.۰.۶: صفحهٔ درجا (مثل پنل خلاصه): افزودن/تغییر و حذف با دکمه
 # ---------------------------------------------------------------------------
+def _current_group_photo_row(manage) -> Optional[dict]:
+    """اولین ردیف عکس پنلِ ثبت‌شده برای اعضای این انیمه (یا None)."""
+    try:
+        for name in _group_photo_names(manage):
+            row = db.get_group_panel_photo(name)
+            if row:
+                return row
+    except Exception:  # noqa: BLE001 — وضعیت نباید صفحه را بشکند
+        return None
+    return None
+
+
+def _group_photo_current_link(row) -> Optional[str]:
+    """لینک عمومی پیام عکس کانالی (t.me/c/...) یا None اگر کانالی نیست."""
+    if not row or row.get("photo_chat_id") in (None, "") or not row.get("photo_msg_id"):
+        return None
+    try:
+        chat_id = int(row["photo_chat_id"])
+        msg_id = int(row["photo_msg_id"])
+    except (TypeError, ValueError):
+        return None
+    if chat_id >= 0:
+        return None
+    internal = str(abs(chat_id))
+    if internal.startswith("100"):
+        internal = internal[3:]
+    return f"https://t.me/c/{internal}/{msg_id}"
+
+
+async def send_group_photo_preview(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """ارسال پیش‌نمایش عکس فعلی پنل فصل به همین چت (کانالی ← فایل آپلودی)."""
+    from telegram.error import TelegramError
+
+    manage = _manage(context)
+    display = manage.get("display_name") or manage.get("name") or ""
+    row = _current_group_photo_row(manage)
+    if not row:
+        return False
+    caption = f"🖼️ پیش‌نمایش عکس پنل فصل — {display}"
+    try:
+        if row.get("photo_chat_id") not in (None, "") and row.get("photo_msg_id"):
+            await context.bot.copy_message(
+                chat_id=chat_id,
+                from_chat_id=int(row["photo_chat_id"]),
+                message_id=int(row["photo_msg_id"]),
+                caption=caption,
+            )
+            return True
+        if row.get("photo_file_id"):
+            await context.bot.send_photo(
+                chat_id=chat_id,
+                photo=row["photo_file_id"],
+                caption=caption,
+            )
+            return True
+    except (TelegramError, TypeError, ValueError) as err:
+        logger.warning("پیش‌نمایش عکس پنل فصل ناموفق بود: %s", err)
+    return False
+
+
 async def show_group_photo_screen(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> None:
     """صفحهٔ عکس پنل فصل انیمه — خودِ پیام لیست درجا ویرایش می‌شود."""
     manage = _manage(context)
     display = manage.get("display_name") or manage.get("name") or ""
-    try:
-        has_photo = any(
-            db.get_group_panel_photo(name) for name in _group_photo_names(manage)
-        )
-    except Exception:  # noqa: BLE001 — وضعیت نباید صفحه را بشکند
-        has_photo = False
+    row = _current_group_photo_row(manage)
+    has_photo = row is not None
     text = (
         f"🖼️ عکس پنل فصل — {display}\n\n"
         f"وضعیت عکس: {'دارد ✅' if has_photo else 'ندارد ❌'}\n\n"
+    )
+    current_link = _group_photo_current_link(row)
+    if current_link:
+        text += f"• لینک فعلی عکس: {current_link}\n\n"
+    elif row and row.get("photo_file_id"):
+        text += "• عکس فعلی آپلودی است و لینک کانالی ندارد.\n\n"
+    else:
+        text += "• لینک فعلی ندارد؛ هنوز عکسی انتخاب نشده.\n\n"
+    text += (
         "این عکس روی پنل لینک فصلِ همهٔ فصل‌ها و فیلم‌های این انیمه "
         "می‌آید؛ در نبودش بنر یونا می‌ماند."
     )
-    # ۲.۰.۷: وقتی عکس دارد، «تغییر» و «حذف» کنار هم در یک ردیف‌اند و حذف آبی است.
+    # ۲.۰.۷: «تغییر» و «حذف» کنار هم، حذف آبی؛ روی ۲.۰.۸: «پیش‌نمایش عکس»
+    # هم کنار دکمهٔ بازگشت می‌آید (فقط وقتی عکس دارد).
     add_or_change = ib(
         "🔄 تغییر عکس" if has_photo else "➕ افزودن عکس",
         callback_data="mg_group_photo_add",
@@ -247,7 +300,16 @@ async def show_group_photo_screen(chat_id: int, context: ContextTypes.DEFAULT_TY
         ]
     else:
         keyboard = [[add_or_change]]
-    keyboard.append([ib("◀️ بازگشت", callback_data="mg_group_photo_back")])
+    back_row = [ib("◀️ بازگشت", callback_data="mg_group_photo_back")]
+    if has_photo:
+        back_row.append(
+            ib(
+                "👁️ پیش‌نمایش عکس",
+                callback_data="mg_group_photo_preview",
+                style="primary",
+            )
+        )
+    keyboard.append(back_row)
     markup = InlineKeyboardMarkup(keyboard)
     msg_id = manage.get("list_message_id")
     new_id = await safe_edit_or_send(context, chat_id, text, markup, msg_id)
