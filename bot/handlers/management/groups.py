@@ -150,11 +150,11 @@ async def show_group_list(
     keyboard.append(
         [
             ib(
-                "🖼️ عکس پنل فصل دارد ✅ — عوض کن"
+                "🖼️ عکس پنل فصل دارد ✅"
                 if photo_on
-                else "🖼️ عکس پنل فصل — اضافه کن",
+                else "🖼️ عکس پنل فصل ندارد",
                 callback_data="mg_group_photo",
-                style="primary",
+                style="success",  # ۲.۰.۶: درخواست مالک — سبز
             )
         ]
     )
@@ -210,7 +210,51 @@ async def show_group_list(
 
 # ---------------------------------------------------------------------------
 # ۲.۰.۵: عکس اختصاصی پنل لینک فصل (کل انیمه) — الگوی عکس خلاصه (R33)
+# ۲.۰.۶: صفحهٔ درجا (مثل پنل خلاصه): افزودن/تغییر و حذف با دکمه
 # ---------------------------------------------------------------------------
+async def show_group_photo_screen(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """صفحهٔ عکس پنل فصل انیمه — خودِ پیام لیست درجا ویرایش می‌شود."""
+    manage = _manage(context)
+    display = manage.get("display_name") or manage.get("name") or ""
+    try:
+        has_photo = any(
+            db.get_group_panel_photo(name) for name in _group_photo_names(manage)
+        )
+    except Exception:  # noqa: BLE001 — وضعیت نباید صفحه را بشکند
+        has_photo = False
+    text = (
+        f"🖼️ عکس پنل فصل — {display}\n\n"
+        f"وضعیت عکس: {'دارد ✅' if has_photo else 'ندارد ❌'}\n\n"
+        "این عکس روی پنل لینک فصلِ همهٔ فصل‌ها و فیلم‌های این انیمه "
+        "می‌آید؛ در نبودش بنر یونا می‌ماند."
+    )
+    keyboard = [
+        [
+            ib(
+                "🔄 تغییر عکس" if has_photo else "➕ افزودن عکس",
+                callback_data="mg_group_photo_add",
+                style="success",
+            )
+        ]
+    ]
+    if has_photo:
+        keyboard.append(
+            [
+                ib(
+                    "🗑️ حذف عکس",
+                    callback_data="mg_group_photo_del",
+                    style="danger",
+                )
+            ]
+        )
+    keyboard.append([ib("◀️ بازگشت", callback_data="mg_group_photo_back")])
+    markup = InlineKeyboardMarkup(keyboard)
+    msg_id = manage.get("list_message_id")
+    new_id = await safe_edit_or_send(context, chat_id, text, markup, msg_id)
+    manage["list_message_id"] = new_id
+    context.user_data["manage"] = manage
+
+
 def _group_photo_names(manage) -> list:
     """نام‌های واقعی اعضای همین انیمه در سطح ۲ (برای ثبت عکس روی همه)."""
     names = {
