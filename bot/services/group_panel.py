@@ -430,27 +430,79 @@ async def _show(
 ) -> None:
     # پنل لینک فصل پیامِ عکس‌دارِ افقی است: ویرایش صفحه‌ها کپشن همان
     # عکس عوض می‌شود؛ اگر عکس نبود (فالبک قدیمی) ویرایش متن می‌ماند.
+    # روی ۲.۰.۸ (بدون تغییر نسخه، گزارش مالک): نوع پیام از خودِ پیامِ
+    # کلیک‌شده خوانده می‌شود (نه فقط از state که ممکن است ناهماهنگ شده
+    # باشد) و اگر روش اصلی خطا داد، روش مخالف هم امتحان می‌شود تا کلیک
+    # کیفیت/قسمت/بازگشت همیشه همان پیام را درجا ویرایش کند، نه اینکه
+    # یک پنل تازه بفرستد. پیام تازه فقط وقتی می‌رود که هر دو ویرایش
+    # ناموفق باشند — و آن‌وقت هم پنل قبلی اول پاک می‌شود تا دو پنل نماند.
     query = update.callback_query
     if edit and query:
-        try:
-            state = _panel_state(context)
-            if state.get("is_photo"):
-                await query.edit_message_caption(
-                    caption=_fit_caption(text), reply_markup=markup
-                )
-            else:
-                await query.edit_message_text(text, reply_markup=markup)
-            if query.message is not None:
-                state["msg"] = (query.message.chat_id, query.message.message_id)
-                try:
-                    context.user_data[PANEL_KEY] = state
-                except (AttributeError, TypeError):
-                    pass
-            # R42: صفحهٔ پنل هم تایمر حذف دارد (زمان پنل — همان ۲۰ ثانیه)
-            _schedule_panel_delete(update, context)
+        state = _panel_state(context)
+        msg_obj = getattr(query, "message", None)
+        if msg_obj is not None and hasattr(msg_obj, "photo"):
+            is_photo = bool(getattr(msg_obj, "photo", None))
+        else:
+            is_photo = bool(state.get("is_photo"))
+        msg_ref = state.get("msg")
+        errors = []
+        for try_photo in (is_photo, not is_photo):
+            try:
+                if msg_obj is not None:
+                    if try_photo:
+                        await query.edit_message_caption(
+                            caption=_fit_caption(text), reply_markup=markup
+                        )
+                    else:
+                        await query.edit_message_text(text, reply_markup=markup)
+                elif msg_ref:
+                    cid, mid = msg_ref
+                    if try_photo:
+                        await context.bot.edit_message_caption(
+                            chat_id=cid,
+                            message_id=mid,
+                            caption=_fit_caption(text),
+                            reply_markup=markup,
+                        )
+                    else:
+                        await context.bot.edit_message_text(
+                            chat_id=cid,
+                            message_id=mid,
+                            text=text,
+                            reply_markup=markup,
+                        )
+                else:
+                    break
+            except (TelegramError, AttributeError, TypeError, ValueError) as err:
+                errors.append(err)
+                continue
+            # ویرایش موفق: state با نوع واقعی پیام هماهنگ می‌شود
+            if msg_obj is not None:
+                state["msg"] = (msg_obj.chat_id, msg_obj.message_id)
+            state["is_photo"] = try_photo
+            try:
+                context.user_data[PANEL_KEY] = state
+            except (AttributeError, TypeError):
+                pass
+            # R42: صفحهٔ پنل هم تایمر حذف دارد (زمان پنل)
+            try:
+                _schedule_panel_delete(update, context)
+            except Exception:  # noqa: BLE001 — تایمر نباید ویرایش موفق را خراب کند
+                pass
             return
-        except TelegramError as err:
-            logger.info("ویرایش پنل گروه ممکن نشد: %s", err)
+        if errors:
+            logger.warning("ویرایش پنل گروه ممکن نشد (هر دو روش): %s", errors)
+        # فالبک: پنل قبلی پاک شود تا پیام تازه duplicate نسازد
+        old_ref = msg_ref
+        if old_ref is None and msg_obj is not None:
+            old_ref = (msg_obj.chat_id, msg_obj.message_id)
+        if old_ref:
+            try:
+                await context.bot.delete_message(
+                    chat_id=old_ref[0], message_id=old_ref[1]
+                )
+            except (TelegramError, AttributeError, TypeError, ValueError) as err:
+                logger.info("حذف پنل قبلی گروه ممکن نشد: %s", err)
 
     message = update.effective_message
     if message:
@@ -470,7 +522,6 @@ async def _show(
                 pass
             # R42: پیام تازهٔ پنل هم با تایمر «panel» حذف می‌شود
             _schedule_panel_delete(update, context, sent.message_id)
-
 
 def _schedule_panel_delete(update, context, message_id=None, chat_id=None):
     """R29: زمان‌بندی حذف پیام پنل (صفحهٔ کیفیت/قسمت) با تایمر «panel»."""

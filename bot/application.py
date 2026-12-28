@@ -929,6 +929,11 @@ def build_application() -> Application:
     application.add_handler(
         CallbackQueryHandler(recheck_callback, pattern=r"^recheck:")
     )
+    # روی ۲.۰.۸ (بدون تغییر نسخه، گزارش مالک): مکالمهٔ پنل لینک فصل باید
+    # قبل از مکالمه‌های catch-all (مدیریت فایل و…) ثبت شود؛ وگرنه وقتی
+    # مکالمهٔ مدیریت برای کاربر فعال است، کلیک کیفیت/قسمتِ پنل (gp_…)
+    # را هندلر catch-all مدیریت می‌قاپد و پنل درجا ویرایش نمی‌شود.
+    application.add_handler(_build_group_panel_conversation())
     report_conv = _build_report_conversation()
     application.add_handler(report_conv)
 
@@ -975,7 +980,7 @@ def build_application() -> Application:
     application.add_handler(broadcast_conv)
     application.add_handler(post_conv)
     application.add_handler(settings_conv)
-    application.add_handler(_build_group_panel_conversation())
+    # (مکالمهٔ پنل گروه بالاتر ثبت شده است — قبل از catch-allها)
     # فاز ۲: زنجیرهٔ «✅ خوندم» پست ویژه (پیام گاه‌به‌گاه یونا)
     application.add_handler(
         CallbackQueryHandler(handle_featured_callback, pattern=r"^feat_read:")
