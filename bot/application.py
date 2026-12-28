@@ -29,6 +29,7 @@ from .constants import (
     MANAGE_EDIT,
     MANAGE_EPISODES,
     MANAGE_EXTRA_TEXT,
+    MANAGE_GROUP_PHOTO,
     MANAGE_GROUPS,
     MANAGE_LIST,
     MANAGE_QUALITIES,
@@ -106,6 +107,8 @@ from .handlers.management import (
     cancel_management,
     handle_edit_input,
     handle_extra_text,
+    handle_group_photo,
+    handle_group_photo_text,
     handle_management_callback,
     handle_search_input,
     handle_summary_photo,
@@ -507,6 +510,13 @@ def _build_management_conversation() -> ConversationHandler:
             MANAGE_EXTRA_TEXT: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND,
                                handle_extra_text),
+                CallbackQueryHandler(handle_management_callback),
+            ],
+            # ۲.۰.۵: انتظار عکس پنل لینک فصل انیمه (عکس مستقیم یا لینک کانال)
+            MANAGE_GROUP_PHOTO: [
+                MessageHandler(filters.PHOTO, handle_group_photo),
+                MessageHandler(filters.TEXT & ~filters.COMMAND,
+                               handle_group_photo_text),
                 CallbackQueryHandler(handle_management_callback),
             ],
         },

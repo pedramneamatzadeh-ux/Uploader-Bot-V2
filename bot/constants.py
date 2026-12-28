@@ -13,7 +13,7 @@
 
 import re  # R52: format_quality
 
-BOT_VERSION = "2.0.4"
+BOT_VERSION = "2.0.5"
 BOT_VERSION_DATE = "2026-12-26"
 
 
@@ -146,6 +146,8 @@ WAIT_REPORT_DETAIL = 64
 POST_MANAGE_EDIT = 58
 # R16: انتظار متن «اسم(های) جستجوی اضافی» در پنل 📛 فهرست اسم‌ها
 MANAGE_EXTRA_TEXT = 59
+# ۲.۰.۵: انتظار عکس (یا لینک عکس کانال) پنل لینک فصل انیمه
+MANAGE_GROUP_PHOTO = 73
 # R33: انتظار «آیدی/لینک عکس» برای خلاصه داستان
 MANAGE_SUMMARY_PHOTO_ID = 62
 # R33: انتظار آیدی کانال عکس خلاصه در تنظیمات

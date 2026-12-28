@@ -742,6 +742,56 @@ class GroupLinkMixin:
         """تعداد انیمه‌های یکتای خانوادگی بر اساس نام ظاهری (۲.۰.۴)."""
         return len(self._family_merged_animes())
 
+    # ------------------------------------------------------------------
+    # ۲.۰.۵: عکس اختصاصی پنل لینک فصل (برای کل انیمه — همهٔ فصل‌ها)
+    # ------------------------------------------------------------------
+    def set_group_panel_photo(
+        self,
+        anime_name: str,
+        photo_file_id: Optional[str] = None,
+        photo_chat_id: Optional[int] = None,
+        photo_msg_id: Optional[int] = None,
+    ) -> None:
+        """ثبت/جایگزینی عکس پنل فصل انیمه. عکس کانالی بر file_id اولویت دارد."""
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO group_panel_photos
+                    (anime_name, photo_file_id, photo_chat_id, photo_msg_id,
+                     updated_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(anime_name) DO UPDATE SET
+                    photo_file_id = excluded.photo_file_id,
+                    photo_chat_id = excluded.photo_chat_id,
+                    photo_msg_id = excluded.photo_msg_id,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (anime_name, photo_file_id, photo_chat_id, photo_msg_id),
+            )
+
+    def get_group_panel_photo(
+        self, anime_name: str
+    ) -> Optional[Dict[str, Any]]:
+        """ردیف عکس پنل فصل انیمه یا None (یعنی بنر پیش‌فرض یونا)."""
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT anime_name, photo_file_id, photo_chat_id, photo_msg_id
+                FROM group_panel_photos WHERE anime_name = ?
+                """,
+                (anime_name,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def delete_group_panel_photo(self, anime_name: str) -> bool:
+        """حذف عکس پنل فصل انیمه (بازگشت به بنر یونا)."""
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM group_panel_photos WHERE anime_name = ?",
+                (anime_name,),
+            )
+            return cursor.rowcount > 0
+
     def count_group_links(self) -> int:
         with self.connect() as connection:
             return connection.execute(
